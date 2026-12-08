@@ -1,3 +1,4 @@
+import type { MouseEvent } from 'react';
 import { isOpenAdvance, ownAmount, PAYMENT_LABELS, type Category, type Transaction } from '../../../api/src/types';
 import { categoryLabel, findCategory, yen } from '../util';
 
@@ -11,13 +12,33 @@ export function sourceLabel(tx: Transaction): string {
   return '手入力';
 }
 
-export function TxRow({ tx, categories, onClick }: { tx: Transaction; categories: Category[]; onClick: () => void }) {
+interface RowProps {
+  tx: Transaction;
+  categories: Category[];
+  onClick: () => void;
+  /** PC の一括操作: 行の左にチェックボックスを出す (Shift を押しながらで範囲選択できるよう、クリックのイベントを渡す) */
+  selectable?: boolean;
+  checked?: boolean;
+  onCheck?: (e: MouseEvent<HTMLInputElement>) => void;
+}
+
+export function TxRow({ tx, categories, onClick, selectable, checked, onCheck }: RowProps) {
   const c = findCategory(tx.categoryId, categories);
   const open = isOpenAdvance(tx);
   /** 自分の負担が支払額と違う (立て替え精算済み・割り勘で払った・旅行費用にした) */
   const reduced = (tx.advance && !open) || tx.split?.role === 'payer' || !!tx.trip;
   return (
-    <li>
+    <li className={selectable ? `tx-li${checked ? ' checked' : ''}` : undefined}>
+      {selectable && (
+        <input
+          type="checkbox"
+          className="tx-check"
+          checked={!!checked}
+          onClick={onCheck}
+          onChange={() => undefined}
+          aria-label={`${tx.merchant || categoryLabel(tx.categoryId, categories)} (${yen(tx.amount)}) を選ぶ`}
+        />
+      )}
       <button className="tx-row" onClick={onClick}>
         <span className="tx-icon" style={{ background: c?.color ?? 'var(--surface-2)' }} aria-hidden>
           {c?.icon ?? '？'}
