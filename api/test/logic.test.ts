@@ -61,6 +61,9 @@ test('自分の負担額: 立て替えは受け取った額を引く (未精算�
   // waripo で割り勘にして自分が払った明細は、相手の負担を引く
   assert.equal(ownAmount({ amount: 6001, split: { entryId: 'e', role: 'payer', otherShare: 3000 } }), 3001);
   assert.equal(ownAmount({ amount: 3000, split: { entryId: 'e', role: 'partner' } }), 3000);
+  // mappy で旅行費用にした明細は 0 (負担分は mappy から別の明細で入る)
+  assert.equal(ownAmount({ amount: 36000, trip: { app: 'mappy', tripId: 't', tripName: '沖縄', expenseId: 'x' } }), 0);
+  assert.equal(ownAmount({ amount: 36000, advance: true, received: null, trip: { app: 'mappy', tripId: 't', tripName: '沖縄', expenseId: 'x' } }), 0);
 });
 
 test('JWT の cognito:groups はさまざまな形で届く', () => {

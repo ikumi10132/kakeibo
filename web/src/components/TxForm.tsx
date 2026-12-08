@@ -8,7 +8,7 @@ import { monthLabel, todayJst, yen } from '../util';
 /** 分割の回数の選択肢 */
 const INSTALLMENT_COUNTS = [2, 3, 5, 6, 10, 12, 15, 18, 20, 24, 30, 36, 48, 60];
 import { getAccessToken } from '../auth';
-import { WARIPO_URL } from '../config';
+import { getConfig, WARIPO_URL } from '../config';
 import { CategoryPicker } from './CategoryPicker';
 import { sourceLabel } from './TxRow';
 
@@ -24,6 +24,26 @@ async function splitOnWaripo(txId: string, share: number): Promise<void> {
   const body = (await res.json().catch(() => ({}))) as { message?: string };
   if (!res.ok) throw new Error(body.message ?? `waripo に記録できませんでした (${res.status})`);
 }
+
+/** mappy (旅行の割り勘) の API を W-SSO のトークンで呼ぶ */
+async function callMappy<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const base = getConfig().mappyApiUrl;
+  if (!base) throw new Error('mappy と連携していません');
+  const token = await getAccessToken();
+  if (!token) throw new Error('ログインし直してください');
+  const res = await fetch(base + path, {
+    method,
+    headers: { Authorization: `Bearer ${token}`, ...(body !== undefined && { 'Content-Type': 'application/json' }) },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const json = (await res.json().catch(() => ({}))) as T & { message?: string };
+  if (!res.ok) throw new Error(json.message ?? `mappy に記録できませんでした (${res.status})`);
+  return json;
+}
+
+/** 旅行費用にできる明細か (割り勘・立て替え・分割払い・mappy が入れた負担分はできない) */
+const canBeTrip = (tx: Transaction) =>
+  tx.type === 'expense' && !tx.trip && !tx.split && !tx.advance && !tx.installment && tx.source !== 'mappy';
 
 interface Props extends Shared {
   tx?: Transaction;
@@ -60,7 +80,9 @@ export function TxForm({ tx, categories, onClose, onSaved, handleError, changed,
   const instAmounts = willInstall && amountNum >= instCount ? installmentAmounts(amountNum, instCount) : [];
   const instDates = willInstall ? installmentDates(date, instCount, instStart) : [];
   /** 分割払いの回は、金額と日付を分割払いの設定で決める (ここでは変えられない) */
-  const locked = !!tx?.installment;
+  const locked = !!tx?.installment || !!tx?.trip || tx?.source === 'mappy';
+  /** mappy とつながっている明細 (旅行費用にした明細・mappy が入れた負担分) は、収支も変えない */
+  const fromMappy = !!tx?.trip || tx?.source === 'mappy';
 
   const changeType = (t: TxType) => {
     setType(t);
@@ -133,7 +155,7 @@ export function TxForm({ tx, categories, onClose, onSaved, handleError, changed,
 
         <div className="segmented" role="group" aria-label="収支">
           {(['expense', 'income'] as const).map((t) => (
-            <button key={t} type="button" className={type === t ? 'active' : ''} aria-pressed={type === t} onClick={() => changeType(t)}>
+            <button key={t} type="button" className={type === t ? 'active' : ''} aria-pressed={type === t} disabled={fromMappy && type !== t} onClick={() => changeType(t)}>
               {t === 'expense' ? '支出' : '収入'}
             </button>
           ))}
@@ -240,7 +262,17 @@ export function TxForm({ tx, categories, onClose, onSaved, handleError, changed,
           </div>
         )}
 
-        {tx && type === 'expense' && !tx.advance && !tx.installment && <WaripoBox tx={tx} changed={changed} toast={toast} handleError={handleError} onClose={onClose} />}
+        {tx && (tx.trip || (getConfig().mappyApiUrl && canBeTrip(tx) && type === 'expense' && !advance)) && (
+          <TripBox tx={tx} changed={changed} toast={toast} handleError={handleError} onClose={onClose} />
+        )}
+        {tx?.source === 'mappy' && (
+          <div className="advance-box">
+            <strong>mappy の旅行の負担分</strong>
+            <p className="small">金額と日付は mappy の割り勘で決まります (支出が変わると自動で直ります)。カテゴリー・店名・メモは変えられます。</p>
+          </div>
+        )}
+
+        {tx && type === 'expense' && !tx.advance && !tx.installment && !fromMappy && <WaripoBox tx={tx} changed={changed} toast={toast} handleError={handleError} onClose={onClose} />}
 
         {!tx && type === 'expense' && !advance && !inst && (
           <div className="advance-box">
@@ -281,7 +313,7 @@ export function TxForm({ tx, categories, onClose, onSaved, handleError, changed,
           </div>
         )}
 
-        {type === 'expense' && !tx?.split && !tx?.installment && !willSplit && !willInstall && (
+        {type === 'expense' && !tx?.split && !tx?.installment && !fromMappy && !willSplit && !willInstall && (
           <div className="advance-box">
             <label className="switch-row">
               <span>
@@ -324,7 +356,7 @@ export function TxForm({ tx, categories, onClose, onSaved, handleError, changed,
         </label>
 
         {tx && tx.source !== 'manual' && <p className="muted small">記録元: {sourceLabel(tx)}</p>}
-        {tx && !tx.installment && (
+        {tx && !tx.installment && !tx.trip && (
           <button type="button" className="btn btn-danger" onClick={() => void remove()} disabled={busy}>
             この明細を削除
           </button>
@@ -418,6 +450,114 @@ function WaripoBox({ tx, changed, toast, handleError, onClose }: Pick<Shared, 'c
           )}
           <p className="small">相手の負担 <strong>{yen(otherShare)}</strong>・あなたの負担 <strong>{yen(Math.max(0, tx.amount - otherShare))}</strong>。相手の家計簿に相手の負担分が「waripoから自動登録」として入ります。</p>
           <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void submit()}>割り勘にする</button>
+        </>
+      )}
+    </div>
+  );
+}
+
+interface MyTrip {
+  tripId: string;
+  name: string;
+  memberName: string;
+}
+
+/**
+ * mappy (旅行の割り勘) と連動する欄。
+ * 「旅行費用にする」と、この明細は家計簿の集計から外れ (自分の負担 0 円)、mappy の旅行の支出になる。
+ * 自分の負担分は、mappy が別の明細 (記録元 mappy) で家計簿に入れる
+ */
+function TripBox({ tx, changed, toast, handleError, onClose }: Pick<Shared, 'changed' | 'toast' | 'handleError'> & { tx: Transaction; onClose: () => void }) {
+  const [trips, setTrips] = useState<MyTrip[] | null>(null);
+  const [tripId, setTripId] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const run = async (f: () => Promise<string>) => {
+    setBusy(true);
+    try {
+      toast(await f());
+      changed();
+      onClose();
+    } catch (e) {
+      handleError(e);
+      setBusy(false);
+    }
+  };
+
+  if (tx.trip) {
+    return (
+      <div className="advance-box">
+        <strong>旅行費用（mappy「{tx.trip.tripName}」）</strong>
+        <p className="small">
+          この明細は家計簿の集計に入りません。旅行でのあなたの負担分は、mappy から別の明細として入ります。金額と日付は変えられません。
+        </p>
+        <button
+          type="button"
+          className="btn btn-outline btn-small"
+          disabled={busy}
+          onClick={() =>
+            confirm('旅行費用から戻しますか？\nmappy の旅行からこの支出が消え、家計簿の集計に戻ります') &&
+            void run(async () => {
+              await callMappy('POST', '/me/restore', { txId: tx.id });
+              return '旅行費用から戻しました';
+            })
+          }
+        >
+          旅行費用から戻す
+        </button>
+      </div>
+    );
+  }
+
+  const open = async () => {
+    setBusy(true);
+    try {
+      const r = await callMappy<{ trips: MyTrip[] }>('GET', '/me/trips');
+      setTrips(r.trips);
+      setTripId(r.trips[0]?.tripId ?? '');
+    } catch (e) {
+      handleError(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="advance-box">
+      {!trips ? (
+        <button type="button" className="btn btn-outline" disabled={busy} onClick={() => void open()}>旅行費用にする</button>
+      ) : trips.length === 0 ? (
+        <p className="small">
+          連携している旅行がありません。mappy で旅行を開き、割り勘のタブの「家計簿と連携」で連携してください。
+        </p>
+      ) : (
+        <>
+          <strong>旅行費用にする</strong>
+          <label className="field">
+            <span>旅行</span>
+            <select className="input" value={tripId} onChange={(e) => setTripId(e.target.value)}>
+              {trips.map((t) => (
+                <option key={t.tripId} value={t.tripId}>{t.name}（{t.memberName}）</option>
+              ))}
+            </select>
+          </label>
+          <p className="small">
+            この明細 ({yen(tx.amount)}) は家計簿の集計から外れ、mappy の旅行の支出 (あなたが払った・全員の分) になります。
+            旅行でのあなたの負担分だけが、mappy から家計簿に入ります。
+          </p>
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={busy || !tripId}
+            onClick={() =>
+              void run(async () => {
+                const r = await callMappy<{ tripName: string }>('POST', `/me/trips/${encodeURIComponent(tripId)}/expenses`, { txId: tx.id });
+                return `「${r.tripName}」の旅行費用にしました`;
+              })
+            }
+          >
+            旅行費用にする
+          </button>
         </>
       )}
     </div>
