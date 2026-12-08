@@ -3,6 +3,7 @@ import { ownAmount, PAYMENT_LABELS, PAYMENT_METHODS, type PaymentMethod, type Tr
 import { api } from '../api';
 import type { Shared } from '../App';
 import { categoryLabel, dateLabel, dayExpense, shortYen, todayJst, yen } from '../util';
+import { callMappy, canBeAdvance, canBeSplit, canBeTrip, mappyEnabled, splitOnWaripo, type MyTrip } from '../links';
 import { CategorySelect } from './CategorySelect';
 import { IconPlus } from './Icons';
 import { MonthNav } from './MonthNav';
@@ -188,6 +189,13 @@ function BulkBar({ picked, categories, onDone, changed, toast, handleError }: Pi
   const expense = picked.filter((t) => t.type === 'expense').reduce((s, t) => s + ownAmount(t), 0);
   const income = picked.filter((t) => t.type === 'income').reduce((s, t) => s + t.amount, 0);
   const unconfirmed = picked.filter((t) => !t.confirmed).length;
+  // 連携・立て替え: それぞれ対象にできる明細だけを数える (できないものは飛ばす)
+  const advanceTargets = picked.filter(canBeAdvance);
+  const splitTargets = picked.filter(canBeSplit);
+  const tripTargets = mappyEnabled() ? picked.filter(canBeTrip) : [];
+  const restoreTargets = picked.filter((t) => t.trip);
+  const [trips, setTrips] = useState<MyTrip[] | null>(null);
+  const [tripId, setTripId] = useState('');
 
   useEffect(() => setCategoryId(null), [oneType]);
 
@@ -229,6 +237,50 @@ function BulkBar({ picked, categories, onDone, changed, toast, handleError }: Pi
   const confirmAll = () => {
     const targets = picked.filter((t) => !t.confirmed);
     void run('確認済みにしました', targets, (t) => api.updateTransaction(t.id, inputOf(t)));
+  };
+
+  const makeAdvance = () =>
+    void run(
+      '立て替え (未精算) にしました',
+      advanceTargets,
+      (t) => api.updateTransaction(t.id, { ...inputOf(t), advance: true, received: null }),
+      picked.length - advanceTargets.length,
+    );
+
+  const split = () => {
+    const share = splitTargets.reduce((s, t) => s + Math.floor(t.amount / 2), 0);
+    if (!confirm(`${splitTargets.length} 件を waripo で半分ずつ割り勘にしますか？\n相手の負担 (合計 ${yen(share)}) が、相手の MyKakeibo! に入ります。\n負担を半分以外にしたい明細は、1 件ずつ開いて割り勘にしてください。`)) return;
+    void run('waripo で割り勘にしました', splitTargets, (t) => splitOnWaripo(t.id, Math.floor(t.amount / 2)), picked.length - splitTargets.length);
+  };
+
+  /** 旅行費用: まず連携している旅行の一覧を mappy から読む */
+  const openTrips = async () => {
+    setBusy(true);
+    try {
+      const r = await callMappy<{ trips: MyTrip[] }>('GET', '/me/trips');
+      setTrips(r.trips);
+      setTripId(r.trips[0]?.tripId ?? '');
+      if (r.trips.length === 0) toast('連携している旅行がありません。mappy で旅行を開き、割り勘のタブの「家計簿と連携」で連携してください', true);
+    } catch (e) {
+      handleError(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const toTrip = () => {
+    const name = trips?.find((t) => t.tripId === tripId)?.name ?? '旅行';
+    void run(
+      `「${name}」の旅行費用にしました`,
+      tripTargets,
+      (t) => callMappy('POST', `/me/trips/${encodeURIComponent(tripId)}/expenses`, { txId: t.id }),
+      picked.length - tripTargets.length,
+    );
+  };
+
+  const restoreTrip = () => {
+    if (!confirm(`${restoreTargets.length} 件を旅行費用から戻しますか？\nmappy の旅行からこれらの支出が消え、家計簿の集計に戻ります。`)) return;
+    void run('旅行費用から戻しました', restoreTargets, (t) => callMappy('POST', '/me/restore', { txId: t.id }), picked.length - restoreTargets.length);
   };
 
   const remove = () => {
@@ -276,6 +328,39 @@ function BulkBar({ picked, categories, onDone, changed, toast, handleError }: Pi
         )}
         <button className="btn btn-danger btn-small" disabled={busy} onClick={remove}>削除</button>
       </div>
+      <div className="tx-bulk-actions tx-bulk-links">
+        <span className="small tx-bulk-label">立て替え・連携</span>
+        <button className="btn btn-outline btn-small" disabled={busy || advanceTargets.length === 0} onClick={makeAdvance} title="受け取りはまだの立て替えにします">
+          立て替えにする ({advanceTargets.length} 件)
+        </button>
+        <button className="btn btn-outline btn-small" disabled={busy || splitTargets.length === 0} onClick={split} title="相手の負担を半分にして waripo で割り勘にします">
+          waripo で割り勘 ({splitTargets.length} 件)
+        </button>
+        {mappyEnabled() && !trips && (
+          <button className="btn btn-outline btn-small" disabled={busy || tripTargets.length === 0} onClick={() => void openTrips()}>
+            旅行費用にする ({tripTargets.length} 件)
+          </button>
+        )}
+        {mappyEnabled() && trips && trips.length > 0 && (
+          <span className="tx-bulk-group">
+            <select className="input" value={tripId} onChange={(e) => setTripId(e.target.value)} aria-label="旅行">
+              {trips.map((t) => (
+                <option key={t.tripId} value={t.tripId}>{t.name}（{t.memberName}）</option>
+              ))}
+            </select>
+            <button className="btn btn-primary btn-small" disabled={busy || !tripId || tripTargets.length === 0} onClick={toTrip}>
+              旅行費用にする ({tripTargets.length} 件)
+            </button>
+            <button className="btn btn-ghost btn-small" disabled={busy} onClick={() => setTrips(null)}>やめる</button>
+          </span>
+        )}
+        {restoreTargets.length > 0 && (
+          <button className="btn btn-ghost btn-small" disabled={busy} onClick={restoreTrip}>旅行費用から戻す ({restoreTargets.length} 件)</button>
+        )}
+      </div>
+      <p className="muted small">
+        割り勘・分割払い・旅行費用・ほかのアプリが入れた明細など、対象にできない明細は自動で飛ばします。
+      </p>
     </div>
   );
 }
