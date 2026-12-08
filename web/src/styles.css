@@ -538,3 +538,6 @@ textarea.input { line-height: 1.6; resize: vertical; }
 .tx-bulk-group .input { width: auto; min-width: 160px; min-height: 36px; padding-top: 4px; padding-bottom: 4px; }
 .tx-bulk-links { border-top: 1px solid var(--surface-2); padding-top: 10px; }
 .tx-bulk-label { color: var(--muted); font-weight: 700; }
+.trip-hidden { margin: 16px 0 8px; }
+.trip-hidden summary { cursor: pointer; padding: 6px 4px; }
+.trip-hidden .list { margin-top: 6px; }

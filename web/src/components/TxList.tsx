@@ -35,7 +35,10 @@ export function TxList({ month, setMonth, txs, categories, edit, changed, toast,
   const lastChecked = useRef<string | null>(null);
 
   const q = query.trim().toLowerCase();
-  const filtered = (txs ?? []).filter(
+  // 旅行費用にした明細 (mappy) は一覧・カレンダーに出さない。下の「旅行費用にした明細」にまとめる (開くと戻せる)
+  const shown = (txs ?? []).filter((t) => !t.trip);
+  const tripTxs = (txs ?? []).filter((t) => t.trip);
+  const filtered = shown.filter(
     (t) =>
       !q ||
       t.merchant.toLowerCase().includes(q) ||
@@ -90,7 +93,7 @@ export function TxList({ month, setMonth, txs, categories, edit, changed, toast,
   };
 
   const byDate = new Map<string, Transaction[]>();
-  for (const t of txs ?? []) byDate.set(t.date, [...(byDate.get(t.date) ?? []), t]);
+  for (const t of shown) byDate.set(t.date, [...(byDate.get(t.date) ?? []), t]);
 
   return (
     <>
@@ -142,7 +145,27 @@ export function TxList({ month, setMonth, txs, categories, edit, changed, toast,
           <ListView filtered={filtered} categories={categories} edit={edit} checked={checked} onCheck={toggle} />
         </>
       )}
+
+      {txs && tripTxs.length > 0 && <TripHidden list={tripTxs} categories={categories} edit={edit} />}
     </>
+  );
+}
+
+/** 旅行費用にした明細 (家計簿の一覧・集計には入れない。旅行の費用は mappy から最終日に 1 件で入る) */
+function TripHidden({ list, categories, edit }: Pick<Shared, 'categories' | 'edit'> & { list: Transaction[] }) {
+  const total = list.reduce((s, t) => s + t.amount, 0);
+  return (
+    <details className="trip-hidden">
+      <summary className="muted small">
+        旅行費用にした明細 {list.length} 件 ({yen(total)}) — 一覧と集計には入りません
+      </summary>
+      <p className="muted small">旅行の費用は、mappy の「家計簿に反映」で旅行の最終日に 1 件で入ります。明細を開くと「旅行費用から戻す」ができます。</p>
+      <ul className="card list">
+        {list.map((t) => (
+          <TxRow key={t.id} tx={t} categories={categories} onClick={() => edit(t)} />
+        ))}
+      </ul>
+    </details>
   );
 }
 
