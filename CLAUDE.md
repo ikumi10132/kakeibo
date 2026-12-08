@@ -83,7 +83,7 @@ Constraints for each level:
 - デプロイはユーザーが AWS CloudShell で README のコマンドを貼り付けて行う (Mac のターミナルは使わない)。このアカウントは SCP で IAM の OIDC プロバイダー操作が禁止されており、GitHub Actions からはデプロイできない。GitHub Actions は型チェック・テスト・ビルドのみ
 - ログインは W-SSO (wakalabo 共通ログイン、wakalabo-apps)。web/src/wsso-client.ts は wakalabo-apps からのコピー。API は W-SSO のトークンを受け付け、admin か app-kakeibo グループだけ許可する
 - 利用者は 2 人。データは W-SSO の `sub` ごとに分ける (DynamoDB の PK = `USER#<sub>`)。割り勘は別アプリ waripo
-- 旅行の割り勘は mappy。明細の「旅行費用にする」で mappy の API (`/me/...`、W-SSO のトークン) を呼ぶ。mappy は明細に `trip` の印を付け (`ownAmount` = 0)、自分の負担分を `source: 'mappy'` の明細で入れる。どちらも金額・日付・収支は家計簿側で変えない (handler の PUT)
+- 旅行の割り勘は mappy。明細の「旅行費用にする」で mappy の API (`/me/...`、W-SSO のトークン) を呼ぶ。mappy は明細に `trip` の印を付け (`ownAmount` = 0、一覧には出さず「旅行費用にした明細」にまとめる)、旅行の費用は mappy の「家計簿に反映」で最終日に `source: 'mappy'` の明細 1 件で入れる。どちらも金額・日付・収支は家計簿側で変えない (handler の PUT)
 - iPhone のショートカットからは `/shortcut/*` に、画面で発行したトークン (`kb_...`、ハッシュのみ保存) で送る。Cognito は通さない
 - AI 分析はアプリに組み込まない。将来は「集計値だけ」を書き出してユーザーが Claude に貼る方式 (店名・メモは含めない)
 - 費用はできるだけ 0 円に近づける (常時稼働のサービス・NAT・固定 IP は使わない)

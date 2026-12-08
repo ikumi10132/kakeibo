@@ -39,7 +39,7 @@ export interface Transaction {
   memo: string;
   /**
    * shortcut: Apple Pay などショートカット、mail: カード会社の利用通知メール、waripo: 割り勘アプリが作った明細、
-   * mytask: MyTask! でタスクを完了したときの支出、mappy: 旅行アプリ mappy が入れた旅行の自分の負担分
+   * mytask: MyTask! でタスクを完了したときの支出、mappy: 旅行アプリ mappy が入れた旅行の費用 (旅行の最終日に 1 件)
    */
   source: 'manual' | 'shortcut' | 'mail' | 'waripo' | 'mytask' | 'mappy';
   /** ショートカットからの自動登録はカテゴリーを確認するまで false */
@@ -58,7 +58,7 @@ export interface Transaction {
   };
   /**
    * 旅行費用にした明細 (旅行アプリ mappy の旅行の支出になった)。mappy が書き込む。
-   * 自分の負担は 0 円として集計から外す (負担分は mappy が source = 'mappy' の明細で入れる)。金額と日付は変えられない
+   * 自分の負担は 0 円として集計から外す (旅行の費用は mappy が最終日に source = 'mappy' の明細 1 件で入れる)。金額と日付は変えられない
    */
   trip?: TripMark;
   /** 分割払いの 1 回分。同じ planId の明細どうしがひも付いている (金額と日付は分割払いの設定で決まる) */
@@ -82,7 +82,7 @@ export type TransactionInput = Omit<Transaction, 'id' | 'createdAt' | 'source' |
 /**
  * 自分の負担額。立て替えは受け取った額を差し引く (未精算の間は全額)。
  * waripo で割り勘にして自分が払った明細は、相手の負担分を差し引く (相手の家計簿に相手の分が入る)
- * mappy で旅行費用にした明細は 0 (自分の負担分は mappy が別の明細で入れる)
+ * mappy で旅行費用にした明細は 0 (旅行の費用は mappy が最終日に 1 件で入れる)
  */
 export const ownAmount = (t: Pick<Transaction, 'amount' | 'advance' | 'received' | 'split' | 'trip'>): number => {
   if (t.trip) return 0;

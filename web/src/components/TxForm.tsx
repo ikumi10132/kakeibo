@@ -234,8 +234,8 @@ export function TxForm({ tx, categories, onClose, onSaved, handleError, changed,
         )}
         {tx?.source === 'mappy' && (
           <div className="advance-box">
-            <strong>mappy の旅行の負担分</strong>
-            <p className="small">金額と日付は mappy の割り勘で決まります (支出が変わると自動で直ります)。カテゴリー・店名・メモは変えられます。</p>
+            <strong>mappy の旅行の費用</strong>
+            <p className="small">金額と日付は mappy で決まります (mappy の「家計簿に反映」で上書きされます)。カテゴリー・店名・メモは変えられます。</p>
           </div>
         )}
 
@@ -427,7 +427,7 @@ function WaripoBox({ tx, changed, toast, handleError, onClose }: Pick<Shared, 'c
 /**
  * mappy (旅行の割り勘) と連動する欄。
  * 「旅行費用にする」と、この明細は家計簿の集計から外れ (自分の負担 0 円)、mappy の旅行の支出になる。
- * 自分の負担分は、mappy が別の明細 (記録元 mappy) で家計簿に入れる
+ * 旅行の費用は、mappy の「家計簿に反映」で旅行の最終日に 1 件 (記録元 mappy) で入る
  */
 function TripBox({ tx, changed, toast, handleError, onClose }: Pick<Shared, 'changed' | 'toast' | 'handleError'> & { tx: Transaction; onClose: () => void }) {
   const [trips, setTrips] = useState<MyTrip[] | null>(null);
@@ -451,7 +451,7 @@ function TripBox({ tx, changed, toast, handleError, onClose }: Pick<Shared, 'cha
       <div className="advance-box">
         <strong>旅行費用（mappy「{tx.trip.tripName}」）</strong>
         <p className="small">
-          この明細は家計簿の集計に入りません。旅行でのあなたの負担分は、mappy から別の明細として入ります。金額と日付は変えられません。
+          この明細は家計簿の一覧・集計に入りません。旅行の費用は、mappy の「家計簿に反映」で旅行の最終日に 1 件で入ります。金額と日付は変えられません。
         </p>
         <button
           type="button"
@@ -505,7 +505,7 @@ function TripBox({ tx, changed, toast, handleError, onClose }: Pick<Shared, 'cha
           </label>
           <p className="small">
             この明細 ({yen(tx.amount)}) は家計簿の集計から外れ、mappy の旅行の支出 (あなたが払った・全員の分) になります。
-            旅行でのあなたの負担分だけが、mappy から家計簿に入ります。
+            旅行の費用は、mappy の「家計簿に反映」で旅行の最終日に 1 件で入ります。
           </p>
           <button
             type="button"
