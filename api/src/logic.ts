@@ -168,3 +168,27 @@ export function summarizeInstallment(plan: InstallmentPlan, today: string): Inst
   };
 }
 
+// ---------- スキップ払い ----------
+
+/** 月の差 (a から b まで何か月か。YYYY-MM) */
+export function monthDiff(a: string, b: string): number {
+  const [ay, am] = a.split('-').map(Number) as [number, number];
+  const [by, bm] = b.split('-').map(Number) as [number, number];
+  return (by - ay) * 12 + (bm - am);
+}
+
+/** 月をずらす (YYYY-MM) */
+export function shiftMonth(month: string, delta: number): string {
+  const [y, m] = month.split('-').map(Number) as [number, number];
+  const d = new Date(Date.UTC(y, m - 1 + delta, 1));
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+}
+
+/** スキップ払いで移した先の日付: 買った日と同じ日 (その月にない日なら月末) */
+export function skipDate(purchaseDate: string, month: string): string {
+  const [y, m] = month.split('-').map(Number) as [number, number];
+  const d = Number(purchaseDate.slice(8, 10));
+  const last = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  return `${month}-${String(Math.min(d, last)).padStart(2, '0')}`;
+}
+

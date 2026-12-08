@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { Transaction } from '../../../api/src/types';
-import { api } from '../api';
+import { api, txInput } from '../api';
 import type { Shared } from '../App';
 import { dateLabel, yen } from '../util';
 import { CategorySelect } from './CategorySelect';
@@ -11,8 +11,7 @@ interface Props extends Shared {
 
 /** 明細を確認済みにする (カテゴリーを付けて保存) */
 function confirmWith(tx: Transaction, categoryId: string | null) {
-  const { id: _id, createdAt: _c, source: _s, confirmed: _cf, ...input } = tx;
-  return api.updateTransaction(tx.id, { ...input, categoryId });
+  return api.updateTransaction(tx.id, { ...txInput(tx), categoryId });
 }
 
 export function Inbox({ txs, categories, changed, toast, handleError, edit }: Props) {

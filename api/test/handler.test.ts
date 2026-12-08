@@ -477,3 +477,51 @@ test('ショートカット: 停止・権限を外された人のトークンは
   clearAccessCache();
   assert.equal((await send()).status, 200);
 });
+
+test('スキップ払い: 支払う月に移し、買った日を覚えておく。やめると戻る。二重にずらさない', async () => {
+  const base = { type: 'expense', amount: 5000, categoryId: 'food', payment: 'card', merchant: 'ニトリ', memo: '' };
+  const c = await call<Transaction>('POST /transactions', { body: { ...base, date: '2026-12-05', skip: { month: '2027-02' } } });
+  assert.equal(c.status, 201);
+  assert.deepEqual([c.body.date, c.body.skip], ['2027-02-05', { purchaseDate: '2026-12-05', month: '2027-02' }]);
+  assert.equal((await call<Transaction[]>('GET /transactions', { query: { month: '2026-12' } })).body.length, 0);
+
+  // 古い画面のように、明細をそのまま送り返しても (移した後の日付)、二重にずれない
+  const kept = await call<Transaction>('PUT /transactions/{id}', { path: { id: c.body.id }, body: { ...c.body, categoryId: 'daily' } });
+  assert.deepEqual([kept.body.date, kept.body.skip?.purchaseDate, kept.body.categoryId], ['2027-02-05', '2026-12-05', 'daily']);
+  // skip を送らなければ、スキップ払いを続ける
+  const { skip: _s, ...noSkip } = kept.body;
+  const kept2 = await call<Transaction>('PUT /transactions/{id}', { path: { id: kept.body.id }, body: noSkip });
+  assert.equal(kept2.body.date, '2027-02-05');
+
+  // 月を変える (date は買った日)
+  const moved = await call<Transaction>('PUT /transactions/{id}', { path: { id: kept2.body.id }, body: { ...base, date: '2026-12-05', skip: { month: '2027-03' } } });
+  assert.deepEqual([moved.body.date, moved.body.skip?.month], ['2027-03-05', '2027-03']);
+
+  // やめると買った日に戻る
+  const back = await call<Transaction>('PUT /transactions/{id}', { path: { id: moved.body.id }, body: { ...base, date: '2026-12-05', skip: null } });
+  assert.deepEqual([back.body.date, back.body.skip], ['2026-12-05', undefined]);
+
+  // 入力のチェック: 同じ月・13 か月先・収入・分割払いと一緒
+  assert.equal((await call('POST /transactions', { body: { ...base, date: '2026-12-05', skip: { month: '2026-12' } } })).status, 400);
+  assert.equal((await call('POST /transactions', { body: { ...base, date: '2026-12-05', skip: { month: '2028-01' } } })).status, 400);
+  assert.equal((await call('POST /transactions', { body: { ...base, type: 'income', date: '2026-12-05', skip: { month: '2027-01' } } })).status, 400);
+  assert.equal((await call('POST /transactions', { body: { ...base, date: '2026-12-05', skip: { month: '2027-01' }, installment: { count: 3 } } })).status, 400);
+
+  // waripo で割り勘にした明細は、スキップ払いにできない
+  const s = await call<Transaction>('POST /transactions', { body: { ...base, date: '2026-12-06' } });
+  store.get(`USER#${USER}|TX#2026-12-06#${s.body.id.split('_')[1]}`)!.split = { entryId: 'e', role: 'payer', otherShare: 2500 };
+  assert.equal((await call('PUT /transactions/{id}', { path: { id: s.body.id }, body: { ...base, date: '2026-12-06', skip: { month: '2027-01' } } })).status, 400);
+});
+
+test('スキップ払いにした利用通知メールの明細は、同じメールがもう一度届いても二重に記録しない', async () => {
+  const token = await issueToken();
+  const text = '【ご利用日時(日本時間)】 2026/12/05 13:12\n【ご利用金額】 3,300円\n【ご利用先】 ユニクロ';
+  const first = await call<ShortcutResult>('POST /shortcut/mail', { token, user: null, body: { text } });
+  const tx = (await call<Transaction[]>('GET /transactions', { query: { month: '2026-12' } })).body.find((t) => t.id === first.body.id)!;
+  await call('PUT /transactions/{id}', { path: { id: tx.id }, body: { ...tx, skip: { month: '2027-02' } } });
+  const again = await call<ShortcutResult>('POST /shortcut/mail', { token, user: null, body: { text } });
+  assert.equal(again.status, 200);
+  assert.match(again.body.message, /記録済み/);
+  assert.equal((await call<Transaction[]>('GET /transactions', { query: { month: '2026-12' } })).body.length, 0);
+  assert.equal((await call<Transaction[]>('GET /transactions', { query: { month: '2027-02' } })).body.length, 1);
+});

@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { Transaction } from '../../../api/src/types';
-import { api } from '../api';
+import { api, txInput } from '../api';
 import type { Shared } from '../App';
 import { dateLabel, yen } from '../util';
 
@@ -54,8 +54,7 @@ function AdvanceItem({ tx, changed, toast, handleError, edit }: Shared & { tx: T
     if (n > tx.amount) return toast('受け取った額が支払った金額を超えています', true);
     setBusy(true);
     try {
-      const { id: _id, createdAt: _c, source: _s, confirmed: _cf, ...input } = tx;
-      await api.updateTransaction(tx.id, { ...input, received: n });
+      await api.updateTransaction(tx.id, { ...txInput(tx), received: n });
       toast(`精算しました。自分の負担は ${yen(tx.amount - n)} です`);
       changed();
     } catch (e) {

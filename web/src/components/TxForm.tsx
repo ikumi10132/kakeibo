@@ -1,11 +1,11 @@
 import { useState, type FormEvent } from 'react';
-import { PAYMENT_LABELS, PAYMENT_METHODS, type PaymentMethod, type Transaction, type TxType } from '../../../api/src/types';
+import { PAYMENT_LABELS, PAYMENT_METHODS, SKIP_MAX_MONTHS, type PaymentMethod, type Transaction, type TxType } from '../../../api/src/types';
 import { api } from '../api';
 import type { Shared } from '../App';
-import { installmentAmounts, installmentDates } from '../../../api/src/logic';
-import { monthLabel, todayJst, yen } from '../util';
+import { installmentAmounts, installmentDates, skipDate } from '../../../api/src/logic';
+import { dateLabel, monthLabel, shiftMonth, todayJst, yen } from '../util';
 import { getConfig, WARIPO_URL } from '../config';
-import { callMappy, canBeTrip, splitOnWaripo, type MyTrip } from '../links';
+import { callMappy, canBeSkipped, canBeTrip, splitOnWaripo, type MyTrip } from '../links';
 import { CategoryPicker } from './CategoryPicker';
 import { sourceLabel } from './TxRow';
 
@@ -23,7 +23,10 @@ interface Props extends Shared {
 export function TxForm({ tx, categories, onClose, onSaved, handleError, changed, toast, inline, go }: Props) {
   const [type, setType] = useState<TxType>(tx?.type ?? 'expense');
   const [amount, setAmount] = useState(tx ? String(tx.amount) : '');
-  const [date, setDate] = useState(tx?.date ?? todayJst());
+  // スキップ払いの明細は、買った日を「日付」に出す (保存すると支払う月に移る)
+  const [date, setDate] = useState(tx?.skip?.purchaseDate ?? tx?.date ?? todayJst());
+  const [skipOn, setSkipOn] = useState(!!tx?.skip);
+  const [skipMonth, setSkipMonth] = useState(tx?.skip?.month ?? '');
   const [categoryId, setCategoryId] = useState<string | null>(tx?.categoryId ?? null);
   const [payment, setPayment] = useState<PaymentMethod>(tx?.payment ?? 'applepay');
   const [merchant, setMerchant] = useState(tx?.merchant ?? '');
@@ -42,8 +45,13 @@ export function TxForm({ tx, categories, onClose, onSaved, handleError, changed,
   const amountNum = Number(amount.replace(/[^\d]/g, '')) || 0;
   const receivedNum = received === '' ? null : Number(received.replace(/[^\d]/g, '')) || 0;
   const otherShare = splitHalf ? Math.floor(amountNum / 2) : Number(splitShare.replace(/[^\d]/g, '')) || 0;
-  const willSplit = !tx && type === 'expense' && !advance && !inst && split;
-  const willInstall = !tx && type === 'expense' && !advance && !split && inst;
+  const willSplit = !tx && type === 'expense' && !advance && !inst && !skipOn && split;
+  const willInstall = !tx && type === 'expense' && !advance && !split && !skipOn && inst;
+  // スキップ払い: 買った月の翌月〜12 か月先から、支払う月を選ぶ
+  const canSkip = type === 'expense' && (tx ? canBeSkipped(tx) : !inst && !split);
+  const skipMonths = Array.from({ length: SKIP_MAX_MONTHS }, (_, i) => shiftMonth(date.slice(0, 7), i + 1));
+  const effSkipMonth = skipMonths.includes(skipMonth) ? skipMonth : skipMonths[0]!;
+  const willSkip = canSkip && skipOn;
   const instAmounts = willInstall && amountNum >= instCount ? installmentAmounts(amountNum, instCount) : [];
   const instDates = willInstall ? installmentDates(date, instCount, instStart) : [];
   /** 分割払いの回は、金額と日付を分割払いの設定で決める (ここでは変えられない) */
@@ -75,7 +83,19 @@ export function TxForm({ tx, categories, onClose, onSaved, handleError, changed,
         return toast('金額が分割の回数より少ないです', true);
       }
       const isAdvance = type === 'expense' && advance;
-      const input = { type, amount: n, date, categoryId, payment: type === 'income' ? ('other' as const) : payment, merchant, memo, advance: isAdvance, received: isAdvance ? receivedNum : null };
+      const input = {
+        type,
+        amount: n,
+        date,
+        categoryId,
+        payment: type === 'income' ? ('other' as const) : payment,
+        merchant,
+        memo,
+        advance: isAdvance,
+        received: isAdvance ? receivedNum : null,
+        // スキップ払い: 支払う月 (やめるときは null)。分割払いの回など、スキップ払いにできない明細では送らない
+        ...(canSkip && { skip: willSkip ? { month: effSkipMonth } : null }),
+      };
       if (tx) await api.updateTransaction(tx.id, input);
       else if (willInstall) {
         await api.createTransaction({ ...input, installment: { count: instCount, start: instStart } });
@@ -96,7 +116,7 @@ export function TxForm({ tx, categories, onClose, onSaved, handleError, changed,
           return;
         }
       }
-      onSaved(`${yen(n)} を${tx ? '更新' : '記録'}しました`);
+      onSaved(willSkip ? `${yen(n)} を ${monthLabel(effSkipMonth)}の支払い (スキップ払い) にしました` : `${yen(n)} を${tx ? '更新' : '記録'}しました`);
     } catch (err) {
       handleError(err);
       setBusy(false);
@@ -149,7 +169,7 @@ export function TxForm({ tx, categories, onClose, onSaved, handleError, changed,
         {/* 支払方法は支出のときだけ (収入は日付だけ) */}
         <div className={type === 'expense' ? 'field-row' : ''}>
           <label className="field">
-            <span>日付</span>
+            <span>{willSkip ? '買った日' : '日付'}</span>
             <input className="input" type="date" value={date} onChange={(e) => setDate(e.target.value)} required readOnly={locked} />
           </label>
           {type === 'expense' && (
@@ -164,6 +184,34 @@ export function TxForm({ tx, categories, onClose, onSaved, handleError, changed,
           )}
         </div>
 
+        {canSkip && (
+          <div className="advance-box">
+            <label className="switch-row">
+              <span>
+                <strong>スキップ払い</strong>
+                <span className="muted small"> 支払い (支出として数える月) を後ろの月に移します</span>
+              </span>
+              <input type="checkbox" role="switch" checked={skipOn} onChange={(e) => setSkipOn(e.target.checked)} />
+            </label>
+            {skipOn && (
+              <>
+                <label className="field">
+                  <span>支払う月</span>
+                  <select className="input" value={effSkipMonth} onChange={(e) => setSkipMonth(e.target.value)}>
+                    {skipMonths.map((m) => (
+                      <option key={m} value={m}>{monthLabel(m)}</option>
+                    ))}
+                  </select>
+                </label>
+                <p className="small">
+                  {dateLabel(date)} に買った分を、<strong>{dateLabel(skipDate(date, effSkipMonth))}</strong> ({monthLabel(effSkipMonth)}) の支出として数えます。
+                  {tx?.skip && <span className="muted"> オフにして保存すると、買った日に戻ります。</span>}
+                </p>
+              </>
+            )}
+          </div>
+        )}
+
         {tx?.installment && (
           <div className="advance-box">
             <strong>
@@ -176,7 +224,7 @@ export function TxForm({ tx, categories, onClose, onSaved, handleError, changed,
           </div>
         )}
 
-        {!tx && type === 'expense' && !advance && !split && (
+        {!tx && type === 'expense' && !advance && !split && !skipOn && (
           <div className="advance-box">
             <label className="switch-row">
               <span>
@@ -241,7 +289,7 @@ export function TxForm({ tx, categories, onClose, onSaved, handleError, changed,
 
         {tx && type === 'expense' && !tx.advance && !tx.installment && !fromMappy && <WaripoBox tx={tx} changed={changed} toast={toast} handleError={handleError} onClose={onClose} />}
 
-        {!tx && type === 'expense' && !advance && !inst && (
+        {!tx && type === 'expense' && !advance && !inst && !skipOn && (
           <div className="advance-box">
             <label className="switch-row">
               <span>

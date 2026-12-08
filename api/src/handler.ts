@@ -14,10 +14,13 @@ import {
   isDate,
   isMonth,
   matchRule,
+  monthDiff,
+  shiftMonth,
   normalize,
   parseAmount,
   parseCardMail,
   payoffSchedule,
+  skipDate,
   summarizeInstallment,
   todayJst,
   yen,
@@ -27,6 +30,7 @@ import {
   isOpenAdvance,
   PAYMENT_LABELS,
   PAYMENT_METHODS,
+  SKIP_MAX_MONTHS,
   type Category,
   type InstallmentPlan,
   type InstallmentsResponse,
@@ -141,6 +145,23 @@ function parseInstallment(v: unknown, tx: { type: TxType; amount: number; advanc
   return { count, start: o.start === 'next' ? 'next' : 'this' };
 }
 
+/**
+ * スキップ払い: 本文の skip ({ month } / null) と date (買った日) から、保存する日付と skip を決める。
+ * 本文に skip がなければ、今のスキップ払いをそのまま続ける。
+ * 古い画面が移したあとの日付をそのまま送ってきたときは、買った日に読み替える (二重にずらさない)
+ */
+function resolveSkip(b: Record<string, unknown>, tx: { type: TxType; date: string }, old?: Transaction): { date: string; skip?: Transaction['skip'] } {
+  const raw = 'skip' in b ? b.skip : old?.skip;
+  const month = raw && typeof raw === 'object' ? (raw as { month?: unknown }).month : null;
+  if (!month) return { date: old?.skip && tx.date === old.date ? old.skip.purchaseDate : tx.date };
+  if (!isMonth(month)) throw new HttpError(400, 'スキップ払いの月が不正です');
+  if (tx.type !== 'expense') throw new HttpError(400, 'スキップ払いにできるのは支出だけです');
+  const purchaseDate = old?.skip && tx.date === old.date ? old.skip.purchaseDate : tx.date;
+  const diff = monthDiff(purchaseDate.slice(0, 7), month);
+  if (diff < 1 || diff > SKIP_MAX_MONTHS) throw new HttpError(400, `スキップ払いの月は、買った月の翌月から ${SKIP_MAX_MONTHS} か月先までで選んでください`);
+  return { date: skipDate(purchaseDate, month), skip: { purchaseDate, month } };
+}
+
 const isTrue = (v: unknown) => v === true || v === 'true' || v === 'はい';
 
 /** 立て替えで受け取った額。空なら未精算 (null)。0 円 (結局もらえなかった) も可 */
@@ -199,6 +220,8 @@ async function appRoute(event: APIGatewayProxyEventV2WithJWTAuthorizer, uid: str
       const b = parseBody(event);
       const tx = validateTx(b, await db.listCategories(uid));
       const inst = parseInstallment(b.installment, tx);
+      const sk = resolveSkip(b, tx);
+      if (inst && sk.skip) throw new HttpError(400, '分割払いとスキップ払いは一緒にできません');
       if (inst) {
         // 分割払い: 回数分の明細をまとめて作る (返すのは 1 回目の明細)
         const { txs } = await db.createInstallment(
@@ -209,19 +232,26 @@ async function appRoute(event: APIGatewayProxyEventV2WithJWTAuthorizer, uid: str
         );
         return json(201, txs[0]);
       }
-      return json(201, await db.createTransaction(uid, { ...tx, source: 'manual', confirmed: true }));
+      return json(201, await db.createTransaction(uid, { ...tx, ...sk, source: 'manual', confirmed: true }));
     }
     case 'PUT /transactions/{id}': {
       const old = await db.getTransaction(uid, id);
       if (!old) throw new HttpError(404, '明細がありません');
-      const tx = validateTx(parseBody(event), await db.listCategories(uid));
+      const body = parseBody(event);
+      const tx = validateTx(body, await db.listCategories(uid));
       // 分割払いの回は、金額・日付・立て替えを変えない (分割払いの設定で決まる)。
       // 旅行費用にした明細と、mappy が入れた負担分も同じ (mappy の旅行の支出とつながっている。日付を変えると明細の id が変わるため)
       const fromMappy = !!old.trip || old.source === 'mappy';
+      // waripo とつながっている明細 (割り勘にした・waripo が入れた) は、日付を変えると明細の id が変わってつながりが切れるので、スキップ払いを変えられない
+      const linked = !!old.split || old.source === 'waripo';
+      const sk = old.installment || fromMappy ? { date: old.date, skip: old.skip } : resolveSkip(body, tx, old);
+      if (linked && (sk.skip?.month ?? null) !== (old.skip?.month ?? null)) {
+        throw new HttpError(400, 'waripo で割り勘にした明細は、スキップ払いを変えられません');
+      }
       const next: Transaction =
         old.installment || fromMappy
           ? { ...old, ...tx, amount: old.amount, date: old.date, advance: false, received: null, confirmed: true, ...(fromMappy && { type: old.type }) }
-          : { ...old, ...tx, confirmed: true };
+          : { ...old, ...tx, date: sk.date, skip: sk.skip, confirmed: true };
       const saved = await db.updateTransaction(uid, old, next);
       // waripo・mappy が作った明細 (割り勘の負担分) は、カテゴリーを直しても店名ルールとして覚えない
       if (next.categoryId && next.categoryId !== old.categoryId && old.source !== 'waripo' && old.source !== 'mappy') {
@@ -533,9 +563,13 @@ async function shortcutRoute(event: APIGatewayProxyEventV2): Promise<APIGatewayP
         return json(200, { message: 'カードの利用通知ではないため、記録しませんでした' });
       }
       // 同じメールが 2 回届いた・オートメーションが 2 回動いたときに二重に記録しない
-      const same = (await db.listTransactions(uid, mail.date.slice(0, 7))).find(
-        (t) => t.source === 'mail' && t.date === mail.date && t.amount === mail.amount && t.merchant === mail.merchant,
-      );
+      const isSame = (t: Transaction) =>
+        t.source === 'mail' && (t.skip?.purchaseDate ?? t.date) === mail.date && t.amount === mail.amount && t.merchant === mail.merchant;
+      let same = (await db.listTransactions(uid, mail.date.slice(0, 7))).find(isSame);
+      // スキップ払いにした明細は後ろの月に移っているので、その先の月も探す
+      for (let i = 1; !same && i <= SKIP_MAX_MONTHS; i++) {
+        same = (await db.listTransactions(uid, shiftMonth(mail.date.slice(0, 7), i))).find((t) => !!t.skip && isSame(t));
+      }
       if (same) {
         const result: ShortcutResult = {
           id: same.id,

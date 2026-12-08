@@ -163,3 +163,12 @@ test('分割払い: 各回の金額 (端数は 1 回目)、日付 (月末に合�
   assert.equal(installmentLevel(30_000, 30_000), 'near');
   assert.equal(installmentLevel(30_001, 30_000), 'over');
 });
+
+test('スキップ払い: 移した先の日付 (月末に合わせる) と月の差', async () => {
+  const { skipDate, monthDiff, shiftMonth } = await import('../src/logic.js');
+  assert.equal(skipDate('2026-12-05', '2027-02'), '2027-02-05');
+  assert.equal(skipDate('2026-12-31', '2027-02'), '2027-02-28');
+  assert.equal(monthDiff('2026-12', '2027-02'), 2);
+  assert.equal(monthDiff('2026-12', '2026-12'), 0);
+  assert.equal(shiftMonth('2026-12', 1), '2027-01');
+});

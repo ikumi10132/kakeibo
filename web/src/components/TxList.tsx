@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, type MouseEvent } from 'react';
-import { ownAmount, PAYMENT_LABELS, PAYMENT_METHODS, type PaymentMethod, type Transaction } from '../../../api/src/types';
-import { api } from '../api';
+import { ownAmount, PAYMENT_LABELS, PAYMENT_METHODS, SKIP_MAX_MONTHS, type PaymentMethod, type Transaction } from '../../../api/src/types';
+import { api, txInput } from '../api';
 import type { Shared } from '../App';
-import { categoryLabel, dateLabel, dayExpense, shortYen, todayJst, yen } from '../util';
-import { callMappy, canBeAdvance, canBeSplit, canBeTrip, mappyEnabled, splitOnWaripo, type MyTrip } from '../links';
+import { categoryLabel, dateLabel, dayExpense, monthLabel, shiftMonth, shortYen, todayJst, yen } from '../util';
+import { monthDiff } from '../../../api/src/logic';
+import { callMappy, canBeAdvance, canBeSkipped, canBeSplit, canBeTrip, mappyEnabled, splitOnWaripo, type MyTrip } from '../links';
 import { CategorySelect } from './CategorySelect';
 import { IconPlus } from './Icons';
 import { MonthNav } from './MonthNav';
@@ -140,7 +141,7 @@ export function TxList({ month, setMonth, txs, categories, edit, changed, toast,
             <SelectAll count={filtered.length} picked={picked.length} onToggle={toggleAll} />
           )}
           {picked.length > 0 && (
-            <BulkBar picked={picked} categories={categories} onDone={clearChecked} {...{ changed, toast, handleError }} />
+            <BulkBar picked={picked} month={month} categories={categories} onDone={clearChecked} {...{ changed, toast, handleError }} />
           )}
           <ListView filtered={filtered} categories={categories} edit={edit} checked={checked} onCheck={toggle} />
         </>
@@ -200,8 +201,10 @@ function SelectAll({ count, picked, onToggle }: { count: number; picked: number;
 }
 
 /** PC: 選んだ明細をまとめて操作するバー (選んでいる間だけ上に固定して出す) */
-function BulkBar({ picked, categories, onDone, changed, toast, handleError }: Pick<Shared, 'categories' | 'changed' | 'toast' | 'handleError'> & {
+function BulkBar({ picked, month, categories, onDone, changed, toast, handleError }: Pick<Shared, 'categories' | 'changed' | 'toast' | 'handleError'> & {
   picked: Transaction[];
+  /** 表示している月 (スキップ払いの移し先は、この月の翌月から選ぶ) */
+  month: string;
   onDone: () => void;
 }) {
   const [categoryId, setCategoryId] = useState<string | null>(null);
@@ -218,6 +221,15 @@ function BulkBar({ picked, categories, onDone, changed, toast, handleError }: Pi
   const tripTargets = mappyEnabled() ? picked.filter(canBeTrip) : [];
   const restoreTargets = picked.filter((t) => t.trip);
   const [trips, setTrips] = useState<MyTrip[] | null>(null);
+  // スキップ払い: 支払う月 (各明細の買った月の翌月〜12 か月先に入るものだけ移す)
+  const skipMonths = Array.from({ length: SKIP_MAX_MONTHS }, (_, i) => shiftMonth(month, i + 1));
+  const [skipMonth, setSkipMonth] = useState(skipMonths[0]!);
+  const purchaseMonth = (t: Transaction) => (t.skip?.purchaseDate ?? t.date).slice(0, 7);
+  const skipTargets = picked.filter((t) => {
+    const d = monthDiff(purchaseMonth(t), skipMonth);
+    return canBeSkipped(t) && d >= 1 && d <= SKIP_MAX_MONTHS && t.skip?.month !== skipMonth;
+  });
+  const unskipTargets = picked.filter((t) => t.skip && canBeSkipped(t));
   const [tripId, setTripId] = useState('');
 
   useEffect(() => setCategoryId(null), [oneType]);
@@ -243,10 +255,7 @@ function BulkBar({ picked, categories, onDone, changed, toast, handleError }: Pi
   };
 
   /** 明細を保存し直すときの中身 (金額や日付などはそのまま) */
-  const inputOf = (t: Transaction) => {
-    const { id: _id, createdAt: _c, source: _s, confirmed: _cf, ...rest } = t;
-    return rest;
-  };
+  const inputOf = txInput;
 
   const applyCategory = () =>
     void run('カテゴリー「' + categoryLabel(categoryId, categories) + '」にしました', picked, (t) => api.updateTransaction(t.id, { ...inputOf(t), categoryId }));
@@ -305,6 +314,16 @@ function BulkBar({ picked, categories, onDone, changed, toast, handleError }: Pi
     if (!confirm(`${restoreTargets.length} 件を旅行費用から戻しますか？\nmappy の旅行からこれらの支出が消え、家計簿の集計に戻ります。`)) return;
     void run('旅行費用から戻しました', restoreTargets, (t) => callMappy('POST', '/me/restore', { txId: t.id }), picked.length - restoreTargets.length);
   };
+
+  const skipAll = () =>
+    void run(
+      `${monthLabel(skipMonth)}の支払い (スキップ払い) にしました`,
+      skipTargets,
+      (t) => api.updateTransaction(t.id, { ...inputOf(t), skip: { month: skipMonth } }),
+      picked.length - skipTargets.length,
+    );
+  const unskipAll = () =>
+    void run('スキップ払いをやめて、買った日に戻しました', unskipTargets, (t) => api.updateTransaction(t.id, { ...inputOf(t), skip: null }), picked.length - unskipTargets.length);
 
   const remove = () => {
     // 分割払いの回は 1 件だけ消せない (分割払いの画面で、分割払いごと削除する)
@@ -376,6 +395,19 @@ function BulkBar({ picked, categories, onDone, changed, toast, handleError }: Pi
             </button>
             <button className="btn btn-ghost btn-small" disabled={busy} onClick={() => setTrips(null)}>やめる</button>
           </span>
+        )}
+        <span className="tx-bulk-group">
+          <select className="input" value={skipMonth} onChange={(e) => setSkipMonth(e.target.value)} aria-label="スキップ払いで支払う月">
+            {skipMonths.map((m) => (
+              <option key={m} value={m}>{monthLabel(m)}に支払う</option>
+            ))}
+          </select>
+          <button className="btn btn-outline btn-small" disabled={busy || skipTargets.length === 0} onClick={skipAll} title="買った月の翌月から 12 か月先までの明細だけを移します">
+            スキップ払い ({skipTargets.length} 件)
+          </button>
+        </span>
+        {unskipTargets.length > 0 && (
+          <button className="btn btn-ghost btn-small" disabled={busy} onClick={unskipAll}>スキップ払いをやめる ({unskipTargets.length} 件)</button>
         )}
         {restoreTargets.length > 0 && (
           <button className="btn btn-ghost btn-small" disabled={busy} onClick={restoreTrip}>旅行費用から戻す ({restoreTargets.length} 件)</button>

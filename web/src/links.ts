@@ -53,3 +53,8 @@ export const canBeAdvance = (tx: Transaction) =>
 
 /** mappy と連携しているか (デプロイで -c mappy=true を付けたとき) */
 export const mappyEnabled = () => !!getConfig().mappyApiUrl;
+
+/** スキップ払いにできる明細か (分割払い・waripo や mappy とつながっている明細はできない。日付を動かすと明細の id が変わるため) */
+export const canBeSkipped = (tx: Transaction) =>
+  tx.type === 'expense' && !tx.installment && !tx.split && !tx.trip && tx.source !== 'mappy' && tx.source !== 'waripo';
+

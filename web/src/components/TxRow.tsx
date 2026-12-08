@@ -1,6 +1,6 @@
 import type { MouseEvent } from 'react';
 import { isOpenAdvance, ownAmount, PAYMENT_LABELS, type Category, type Transaction } from '../../../api/src/types';
-import { categoryLabel, findCategory, yen } from '../util';
+import { categoryLabel, dateLabel, findCategory, yen } from '../util';
 
 /** どこから記録されたか */
 export function sourceLabel(tx: Transaction): string {
@@ -52,6 +52,7 @@ export function TxRow({ tx, categories, onClick, selectable, checked, onCheck }:
             {tx.advance && <span className={`tag${open ? ' tag-open' : ''}`}>{open ? '立替・未精算' : '立替'}</span>}
             {tx.split && <span className="tag">割り勘</span>}
             {tx.trip && <span className="tag">旅行費用</span>}
+            {tx.skip && <span className="tag">スキップ払い（{dateLabel(tx.skip.purchaseDate)} 購入）</span>}
             {tx.installment && <span className="tag">分割 {tx.installment.index}/{tx.installment.count}{tx.installment.payoff ? '・繰上' : ''}</span>}
             {tx.merchant ? `${categoryLabel(tx.categoryId, categories)}・` : ''}
             {tx.type === 'income' ? '収入' : tx.source === 'manual' ? PAYMENT_LABELS[tx.payment] : sourceLabel(tx)}

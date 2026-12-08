@@ -63,6 +63,8 @@ export interface Transaction {
   trip?: TripMark;
   /** 分割払いの 1 回分。同じ planId の明細どうしがひも付いている (金額と日付は分割払いの設定で決まる) */
   installment?: { planId: string; index: number; count: number; /** この回で繰り上げ返済した */ payoff?: boolean };
+  /** スキップ払い: 支払い (支出として数える月) を後ろの月に移した。date は移した先の日付、purchaseDate が買った日 */
+  skip?: { purchaseDate: string; month: string };
   createdAt: string;
 }
 
@@ -75,9 +77,14 @@ export interface TripMark {
   expenseId: string;
 }
 
-export type TransactionInput = Omit<Transaction, 'id' | 'createdAt' | 'source' | 'confirmed' | 'installment' | 'trip'> & {
+export type TransactionInput = Omit<Transaction, 'id' | 'createdAt' | 'source' | 'confirmed' | 'installment' | 'trip' | 'skip'> & {
   confirmed?: boolean;
+  /** スキップ払いにする月 (null でやめる)。このとき date は買った日 */
+  skip?: { month: string } | null;
 };
+
+/** スキップ払いで、買った月から何か月先まで移せるか */
+export const SKIP_MAX_MONTHS = 12;
 
 /**
  * 自分の負担額。立て替えは受け取った額を差し引く (未精算の間は全額)。

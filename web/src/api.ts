@@ -68,3 +68,13 @@ export interface PushInfo {
   devices: number;
 }
 export type MailPreview = { ok: true; date: string; amount: number; merchant: string; card: string } | { ok: false; message: string };
+
+/**
+ * 明細を保存し直すときの中身 (金額や日付などはそのまま)。
+ * スキップ払いの明細は、date に買った日、skip に支払う月を入れる (移した後の日付を送ると二重にずれるため)
+ */
+export function txInput(t: Transaction): TransactionInput {
+  const { id: _id, createdAt: _c, source: _s, confirmed: _cf, installment: _i, trip: _t, skip, ...rest } = t;
+  return { ...rest, date: skip?.purchaseDate ?? t.date, ...(skip && { skip: { month: skip.month } }) };
+}
+
