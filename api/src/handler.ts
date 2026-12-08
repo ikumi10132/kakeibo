@@ -215,13 +215,18 @@ async function appRoute(event: APIGatewayProxyEventV2WithJWTAuthorizer, uid: str
       const old = await db.getTransaction(uid, id);
       if (!old) throw new HttpError(404, '明細がありません');
       const tx = validateTx(parseBody(event), await db.listCategories(uid));
-      // 分割払いの回は、金額・日付・立て替えを変えない (分割払いの設定で決まる)
-      const next: Transaction = old.installment
-        ? { ...old, ...tx, amount: old.amount, date: old.date, advance: false, received: null, installment: old.installment, confirmed: true }
-        : { ...old, ...tx, confirmed: true };
+      // 分割払いの回は、金額・日付・立て替えを変えない (分割払いの設定で決まる)。
+      // 旅行費用にした明細と、mappy が入れた負担分も同じ (mappy の旅行の支出とつながっている。日付を変えると明細の id が変わるため)
+      const fromMappy = !!old.trip || old.source === 'mappy';
+      const next: Transaction =
+        old.installment || fromMappy
+          ? { ...old, ...tx, amount: old.amount, date: old.date, advance: false, received: null, confirmed: true, ...(fromMappy && { type: old.type }) }
+          : { ...old, ...tx, confirmed: true };
       const saved = await db.updateTransaction(uid, old, next);
-      // waripo が作った明細 (割り勘の相手の負担分) は、カテゴリーを直しても店名ルールとして覚えない
-      if (next.categoryId && next.categoryId !== old.categoryId && old.source !== 'waripo') await learnRule(uid, next.merchant, next.categoryId);
+      // waripo・mappy が作った明細 (割り勘の負担分) は、カテゴリーを直しても店名ルールとして覚えない
+      if (next.categoryId && next.categoryId !== old.categoryId && old.source !== 'waripo' && old.source !== 'mappy') {
+        await learnRule(uid, next.merchant, next.categoryId);
+      }
       // 分割払い: カテゴリーと店名は、ほかの回にも合わせる
       if (old.installment && (next.categoryId !== old.categoryId || next.merchant !== old.merchant)) {
         const plan = await db.getInstallment(uid, old.installment.planId);
@@ -237,6 +242,7 @@ async function appRoute(event: APIGatewayProxyEventV2WithJWTAuthorizer, uid: str
     case 'DELETE /transactions/{id}': {
       const old = await db.getTransaction(uid, id);
       if (old?.installment) throw new HttpError(400, '分割払いの回は 1 回分だけ削除できません。分割払いの画面から、分割払いごと削除してください');
+      if (old?.trip) throw new HttpError(400, '旅行費用にした明細は削除できません。先に「旅行費用から戻す」を押してください');
       await db.deleteTransaction(uid, id);
       return json(200, { ok: true });
     }

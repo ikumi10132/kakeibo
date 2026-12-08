@@ -321,6 +321,38 @@ test('waripo が作った明細は、カテゴリーを直しても店名ルー�
   assert.ok(!rules.body.some((rule) => rule.keyword === '居酒屋とり吉'));
 });
 
+test('旅行費用にした明細 (mappy) は金額・日付を変えられず、削除もできない。mappy の明細は店名ルールにしない', async () => {
+  await call('GET /categories');
+  const trip = { app: 'mappy', tripId: 't1', tripName: '沖縄', expenseId: 'kb1' };
+  store.set(`USER#${USER}|TX#2026-11-20#tr1`, {
+    PK: `USER#${USER}`, SK: 'TX#2026-11-20#tr1', id: '2026-11-20_tr1', date: '2026-11-20', type: 'expense', amount: 36000,
+    categoryId: 'food-eatout', payment: 'card', merchant: 'ホテル', memo: '', source: 'manual', confirmed: true, trip, createdAt: '',
+  });
+  store.set(`USER#${USER}|TX#2026-11-20#mp1`, {
+    PK: `USER#${USER}`, SK: 'TX#2026-11-20#mp1', id: '2026-11-20_mp1', date: '2026-11-20', type: 'expense', amount: 12000,
+    categoryId: null, payment: 'other', merchant: 'ホテル', memo: 'mappy「沖縄」の負担分', source: 'mappy', confirmed: false, createdAt: '',
+  });
+  const list = (await call<Transaction[]>('GET /transactions', { query: { month: '2026-11' } })).body;
+  const original = list.find((t) => t.id === '2026-11-20_tr1')!;
+  const r = await call<Transaction>('PUT /transactions/{id}', {
+    path: { id: original.id },
+    body: { ...original, amount: 1, date: '2026-11-21', advance: true, categoryId: 'food-cafe', merchant: 'ホテルA' },
+  });
+  assert.equal(r.status, 200);
+  assert.deepEqual([r.body.amount, r.body.date, r.body.advance, r.body.categoryId, r.body.merchant], [36000, '2026-11-20', false, 'food-cafe', 'ホテルA']);
+  assert.deepEqual(r.body.trip, trip);
+  // 画面から trip を付けることはできない
+  const share = list.find((t) => t.id === '2026-11-20_mp1')!;
+  const s = await call<Transaction>('PUT /transactions/{id}', { path: { id: share.id }, body: { ...share, categoryId: 'food-cafe', trip, amount: 1, date: '2026-11-01', type: 'income' } });
+  assert.equal(s.body.trip, undefined);
+  // mappy が入れた負担分も、金額・日付・収支は mappy で決まる
+  assert.deepEqual([s.body.amount, s.body.date, s.body.type, s.body.categoryId], [12000, '2026-11-20', 'expense', 'food-cafe']);
+  assert.ok(!(await call<Rule[]>('GET /rules')).body.some((rule) => rule.keyword === 'ホテル'));
+  const d = await call<{ message: string }>('DELETE /transactions/{id}', { path: { id: original.id } });
+  assert.equal(d.status, 400);
+  assert.match(d.body.message, /旅行費用から戻す/);
+});
+
 test('通知: 端末を登録すると、メールから記録したときに通知が届く (設定でオフにできる・消えた端末は削除)', async () => {
   const { setSender } = await import('../src/push.js');
   const sent: { endpoint: string; payload: { title: string; body: string; url: string } }[] = [];

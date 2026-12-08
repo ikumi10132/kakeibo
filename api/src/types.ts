@@ -37,8 +37,11 @@ export interface Transaction {
   payment: PaymentMethod;
   merchant: string;
   memo: string;
-  /** shortcut: Apple Pay などショートカット、mail: カード会社の利用通知メール、waripo: 割り勘アプリが作った明細、mytask: MyTask! でタスクを完了したときの支出 */
-  source: 'manual' | 'shortcut' | 'mail' | 'waripo' | 'mytask';
+  /**
+   * shortcut: Apple Pay などショートカット、mail: カード会社の利用通知メール、waripo: 割り勘アプリが作った明細、
+   * mytask: MyTask! でタスクを完了したときの支出、mappy: 旅行アプリ mappy が入れた旅行の自分の負担分
+   */
+  source: 'manual' | 'shortcut' | 'mail' | 'waripo' | 'mytask' | 'mappy';
   /** ショートカットからの自動登録はカテゴリーを確認するまで false */
   confirmed: boolean;
   /** 立て替え (あとで他の人からお金を受け取る支出)。古いデータには無いので未定義は false 扱い */
@@ -53,20 +56,36 @@ export interface Transaction {
     /** payer のときの相手の負担額 */
     otherShare?: number;
   };
+  /**
+   * 旅行費用にした明細 (旅行アプリ mappy の旅行の支出になった)。mappy が書き込む。
+   * 自分の負担は 0 円として集計から外す (負担分は mappy が source = 'mappy' の明細で入れる)。金額と日付は変えられない
+   */
+  trip?: TripMark;
   /** 分割払いの 1 回分。同じ planId の明細どうしがひも付いている (金額と日付は分割払いの設定で決まる) */
   installment?: { planId: string; index: number; count: number; /** この回で繰り上げ返済した */ payoff?: boolean };
   createdAt: string;
 }
 
-export type TransactionInput = Omit<Transaction, 'id' | 'createdAt' | 'source' | 'confirmed' | 'installment'> & {
+/** 旅行費用にした印 (mappy の api/src/kakeibo.ts の TripMark と同じ形) */
+export interface TripMark {
+  app: 'mappy';
+  tripId: string;
+  tripName: string;
+  /** mappy の支出の id */
+  expenseId: string;
+}
+
+export type TransactionInput = Omit<Transaction, 'id' | 'createdAt' | 'source' | 'confirmed' | 'installment' | 'trip'> & {
   confirmed?: boolean;
 };
 
 /**
  * 自分の負担額。立て替えは受け取った額を差し引く (未精算の間は全額)。
  * waripo で割り勘にして自分が払った明細は、相手の負担分を差し引く (相手の家計簿に相手の分が入る)
+ * mappy で旅行費用にした明細は 0 (自分の負担分は mappy が別の明細で入れる)
  */
-export const ownAmount = (t: Pick<Transaction, 'amount' | 'advance' | 'received' | 'split'>): number => {
+export const ownAmount = (t: Pick<Transaction, 'amount' | 'advance' | 'received' | 'split' | 'trip'>): number => {
+  if (t.trip) return 0;
   if (t.split?.role === 'payer') return t.amount - (t.split.otherShare ?? 0);
   return t.advance ? t.amount - (t.received ?? 0) : t.amount;
 };

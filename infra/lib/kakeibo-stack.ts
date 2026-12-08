@@ -216,6 +216,7 @@ export class KakeiboStack extends cdk.Stack {
     stage.accessLogSettings = { destinationArn: accessLogs.logGroupArn, format: ACCESS_LOG_FORMAT };
 
     // ---------- 画面のデプロイ ----------
+    const mappy = [true, 'true'].includes(this.node.tryGetContext('mappy'));
     new s3deploy.BucketDeployment(this, 'DeployWeb', {
       sources: [
         s3deploy.Source.asset(path.join(root, 'web/dist')),
@@ -226,6 +227,8 @@ export class KakeiboStack extends cdk.Stack {
           ssoUrl,
           wssoClientId,
           region: this.region,
+          // 旅行の割り勘アプリ mappy (明細の「旅行費用にする」)。mappy を先にデプロイして `-c mappy=true` を付けたときだけ
+          ...(mappy && { mappyApiUrl: ssm.StringParameter.valueForStringParameter(this, '/wakalabo/mappy/api-url') }),
         }),
       ],
       destinationBucket: siteBucket,
