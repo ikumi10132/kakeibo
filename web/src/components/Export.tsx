@@ -3,7 +3,7 @@ import { isOpenAdvance, type Transaction } from '../../../api/src/types';
 import { api } from '../api';
 import type { Shared } from '../App';
 import { monthLabel, shiftMonth, totals, yen, copyToClipboard } from '../util';
-import { IconCopy } from './Icons';
+import { IconCopy, IconSparkle } from './Icons';
 
 const RANGES = [
   { months: 1, label: '今月だけ' },
@@ -70,10 +70,14 @@ export function buildSummary(byMonth: { month: string; txs: Transaction[] }[], c
 export function Export({ categories, handleError, toast, month, embedded }: Shared & { month: string; embedded?: boolean }) {
   const [range, setRange] = useState<number>(3);
   const [text, setText] = useState<string | null>(null);
+  const [question, setQuestion] = useState('');
+  const [asking, setAsking] = useState(false);
+  const [answer, setAnswer] = useState<string | null>(null);
 
   useEffect(() => {
     let alive = true;
     setText(null);
+    setAnswer(null);
     const months = Array.from({ length: range }, (_, i) => shiftMonth(month, -i));
     Promise.all([Promise.all(months.map((m) => api.transactions(m))), api.openAdvances()])
       .then(([lists, advances]) => {
@@ -97,15 +101,29 @@ export function Export({ categories, handleError, toast, month, embedded }: Shar
     }
   };
 
+  const askAi = async () => {
+    if (!text || asking) return;
+    setAsking(true);
+    setAnswer(null);
+    try {
+      const res = await api.aiAnalyze(text, question.trim());
+      setAnswer(res.text);
+    } catch (e) {
+      handleError(e);
+    } finally {
+      setAsking(false);
+    }
+  };
+
   return (
     <>
       {!embedded && (
         <header className="page-head">
-          <h1 className="page-title">AI 分析用の書き出し</h1>
+          <h1 className="page-title">AI 分析</h1>
         </header>
       )}
       <p className="muted">
-        集計を文章にまとめます。コピーして Claude に貼り付け、「目標達成のための改善点は？」などと聞いてください。
+        集計を文章にまとめて AI (Claude) に聞けます。コピーして自分で Claude に貼り付けることもできます。
         {monthLabel(month)} を最新の月として集計します (月はホームや明細で切り替えられます)。
       </p>
 
@@ -126,10 +144,35 @@ export function Export({ categories, handleError, toast, month, embedded }: Shar
           <span>書き出す文章</span>
           <textarea className="input export-text" readOnly value={text ?? '集計中…'} rows={14} />
         </label>
-        <button className="btn btn-primary" disabled={!text} onClick={() => void copy()}>
-          <IconCopy /> コピーする
-        </button>
+        <label className="field">
+          <span>AI に聞きたいこと (空なら「支出の傾向と節約できそうなところ」)</span>
+          <input
+            className="input"
+            value={question}
+            maxLength={300}
+            placeholder="例: 食費を減らすには？"
+            onChange={(e) => setQuestion(e.target.value)}
+          />
+        </label>
+        <div className="ai-actions">
+          <button className="btn btn-primary" disabled={!text || asking} onClick={() => void askAi()}>
+            <IconSparkle /> {asking ? 'AI が考えています…' : 'AI に聞く'}
+          </button>
+          <button className="btn" disabled={!text} onClick={() => void copy()}>
+            <IconCopy /> コピーする
+          </button>
+        </div>
+        <p className="muted small">AI には上の文章 (集計だけ) を送ります。Amazon Bedrock の Claude を使い、1 日 10 回までです。</p>
+        {asking && <div className="ai-progress" role="progressbar" aria-label="AI が考えています" />}
       </section>
+
+      {answer && (
+        <section className="card" aria-live="polite">
+          <h2 className="card-title">AI の答え</h2>
+          <div className="ai-answer">{answer}</div>
+          <p className="muted small">AI の答えは間違うことがあります。数字は家計簿の画面で確かめてください。</p>
+        </section>
+      )}
     </>
   );
 }

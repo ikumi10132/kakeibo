@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import { beforeEach, test } from 'node:test';
 import { CognitoIdentityProviderClient } from '@aws-sdk/client-cognito-identity-provider';
 import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
+import { LambdaClient } from '@aws-sdk/client-lambda';
+import { runJob } from '../src/ai-worker.js';
+import type { AiJobView } from '../src/ai-jobs.js';
 import type { APIGatewayProxyEventV2, APIGatewayProxyStructuredResultV2 } from 'aws-lambda';
 import { handler } from '../src/handler.js';
 import type { Category, CreatedToken, Rule, ShortcutResult, Transaction } from '../src/types.js';
@@ -30,7 +33,26 @@ const key = (k: { PK: unknown; SK: unknown }) => `${k.PK}|${k.SK}`;
       return {};
     case 'UpdateCommand': {
       const it = store.get(key(i.Key));
-      if (it) it.lastUsedAt = i.ExpressionAttributeValues[':t'];
+      const n = i.ExpressionAttributeNames ?? {};
+      const v = i.ExpressionAttributeValues ?? {};
+      if (i.Key.PK === 'AIUSE') {
+        // AI の 1 日の回数
+        const count = (it?.count as number | undefined) ?? 0;
+        if (count >= v[':limit']) {
+          const { ConditionalCheckFailedException } = await import('@aws-sdk/client-dynamodb');
+          throw new ConditionalCheckFailedException({ message: 'limit', $metadata: {} });
+        }
+        store.set(key(i.Key), { ...i.Key, count: count + 1, ttl: v[':ttl'] });
+        return {};
+      }
+      if (i.Key.PK === 'AIJOB') {
+        // AI の依頼が終わった
+        const next: Item = { ...it!, [n['#s']]: v[':s'], [n['#r']]: v[':r'], [n['#m']]: v[':m'] };
+        delete next[n['#i']];
+        store.set(key(i.Key), next);
+        return {};
+      }
+      if (it) it.lastUsedAt = v[':t'];
       return {};
     }
     case 'QueryCommand': {
@@ -59,6 +81,14 @@ const key = (k: { PK: unknown; SK: unknown }) => `${k.PK}|${k.SK}`;
 };
 
 const USER = 'user-a';
+
+// ---- AI のワーカー Lambda の起動は記録だけする ----
+const invoked: string[] = [];
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+(LambdaClient.prototype as any).send = async (cmd: { input: { Payload: Uint8Array } }) => {
+  invoked.push((JSON.parse(Buffer.from(cmd.input.Payload).toString()) as { jobId: string }).jobId);
+  return {};
+};
 
 // ---- Cognito (ショートカットのトークンの持ち主が今も使えるか) ----
 /** sub → 状態。ここにない人は「使える」 */
@@ -97,6 +127,7 @@ async function issueToken(user = USER): Promise<string> {
 
 beforeEach(() => {
   store.clear();
+  invoked.length = 0;
   cognitoUsers.clear();
   clearAccessCache();
 });
@@ -524,4 +555,31 @@ test('スキップ払いにした利用通知メールの明細は、同じメ�
   assert.match(again.body.message, /記録済み/);
   assert.equal((await call<Transaction[]>('GET /transactions', { query: { month: '2026-12' } })).body.length, 0);
   assert.equal((await call<Transaction[]>('GET /transactions', { query: { month: '2027-02' } })).body.length, 1);
+});
+
+test('AI 分析: 集計だけを送り、結果は本人だけが見られる。1 日 10 回まで', async () => {
+  assert.equal((await call('POST /ai/analyze', { body: { summary: '' } })).status, 400);
+  assert.equal((await call('POST /ai/analyze', { body: { summary: 'あ'.repeat(8001) } })).status, 400);
+
+  const started = await call<AiJobView>('POST /ai/analyze', { body: { summary: '# 家計の集計\n| 月 | 支出 |', question: '外食を減らすには?' } });
+  assert.equal(started.status, 202);
+  assert.deepEqual(invoked, [started.body.id]);
+  assert.equal((await call('GET /ai/jobs/{id}', { path: { id: started.body.id }, user: 'user-b' })).status, 404);
+
+  let prompt = '';
+  await runJob(started.body.id, async (input) => {
+    prompt = input.prompt;
+    return { text: '■ 全体の傾向\n・外食が多めです', model: 'test', inputTokens: 1, outputTokens: 1 };
+  });
+  assert.match(prompt, /家計の集計/);
+  assert.match(prompt, /外食を減らすには/);
+  const done = await call<AiJobView<{ text: string }>>('GET /ai/jobs/{id}', { path: { id: started.body.id } });
+  assert.equal(done.body.status, 'done');
+  assert.match(done.body.result!.text, /外食が多め/);
+  assert.equal(store.get(`AIJOB|${started.body.id}`)?.input, undefined); // 集計は残さない
+
+  for (let i = 1; i < 10; i++) assert.equal((await call('POST /ai/analyze', { body: { summary: 'x' } })).status, 202);
+  const over = await call<{ message: string }>('POST /ai/analyze', { body: { summary: 'x' } });
+  assert.equal(over.status, 429);
+  assert.match(over.body.message, /1 日 10 回/);
 });

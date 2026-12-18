@@ -70,6 +70,8 @@ export class KakeiboStack extends cdk.Stack {
       pointInTimeRecoverySpecification: { pointInTimeRecoveryEnabled: true },
       deletionProtection: true,
       removalPolicy: cdk.RemovalPolicy.RETAIN, // スタックを消しても家計簿のデータは残す
+      // AI の依頼 (PK = AIJOB) と 1 日の回数 (PK = AIUSE) は、期限が来たら自動で消える (家計簿のデータには付けない)
+      timeToLiveAttribute: 'ttl',
     });
 
     // ---------- 画面 (S3 + CloudFront) ----------
@@ -156,6 +158,40 @@ export class KakeiboStack extends cdk.Stack {
       }),
     );
 
+    // ---------- AI 分析 (Amazon Bedrock の Claude) ----------
+    // AI の答えは 30 秒を超えることがあり、API Gateway (30 秒で切れる) では待てない。
+    // API は依頼を保存してワーカーを非同期で起動し、画面が数秒ごとに結果を取りに来る
+    const aiWorker = new nodejs.NodejsFunction(this, 'AiWorker', {
+      entry: path.join(root, 'api/src/ai-worker.ts'),
+      projectRoot: root,
+      depsLockFilePath: path.join(root, 'package-lock.json'),
+      runtime: lambda.Runtime.NODEJS_22_X,
+      architecture: lambda.Architecture.ARM_64,
+      memorySize: 256,
+      timeout: cdk.Duration.seconds(90),
+      environment: {
+        TABLE_NAME: table.tableName,
+        // モデルは cdk.json の aiModel で変えられる (Bedrock のモデル ID)
+        AI_MODEL: this.node.tryGetContext('aiModel') ?? 'anthropic.claude-sonnet-5-5',
+        NODE_OPTIONS: '--enable-source-maps',
+      },
+      // 失敗しても自動でやり直さない (同じ依頼で 2 回お金がかからないように)
+      retryAttempts: 0,
+      bundling: { minify: true, sourceMap: true, externalModules: [] },
+      logGroup: new logs.LogGroup(this, 'AiWorkerLogs', { retention: logs.RetentionDays.ONE_MONTH, removalPolicy: cdk.RemovalPolicy.DESTROY }),
+    });
+    table.grantReadWriteData(aiWorker);
+    // Bedrock (bedrock-mantle) で Claude を呼ぶ権限。リージョンは selected Region だけ
+    aiWorker.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ['bedrock-mantle:CreateInference'],
+        resources: ['*'],
+        conditions: { StringEquals: { 'aws:RequestedRegion': this.region } },
+      }),
+    );
+    aiWorker.grantInvoke(fn);
+    fn.addEnvironment('AI_WORKER', aiWorker.functionName);
+
     const authorizer = new HttpJwtAuthorizer(
       'CognitoAuthorizer',
       `https://cognito-idp.${this.region}.amazonaws.com/${wssoPoolId}`,
@@ -196,6 +232,8 @@ export class KakeiboStack extends cdk.Stack {
       ['/installments/settings', [PUT]],
       ['/installments/{id}', [DELETE]],
       ['/installments/{id}/payoff', [POST]],
+      ['/ai/analyze', [POST]],
+      ['/ai/jobs/{id}', [GET]],
     ];
     for (const [p, methods] of routes) api.addRoutes({ path: p, methods, integration });
 

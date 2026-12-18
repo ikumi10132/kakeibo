@@ -4,6 +4,8 @@ import type {
   APIGatewayProxyStructuredResultV2,
 } from 'aws-lambda';
 import * as db from './db.js';
+import { AiLimitError, jobView, startJob, useQuota } from './ai-jobs.js';
+import { QUESTION_MAX, SUMMARY_MAX, type AnalyzeInput } from './ai-tasks.js';
 import { isSubscription, pushStore } from './push.js';
 import { stillAllowed } from './access.js';
 import {
@@ -183,12 +185,37 @@ async function learnRule(uid: string, merchant: string, categoryId: string): Pro
   await db.putRule(uid, { id: same?.id, keyword: merchant, categoryId, auto: same ? same.auto : true });
 }
 
+/** AI 分析は 1 人 1 日この回数まで (費用の上がりすぎを防ぐ) */
+const AI_DAILY_LIMIT = 10;
+
 async function appRoute(event: APIGatewayProxyEventV2WithJWTAuthorizer, uid: string): Promise<APIGatewayProxyStructuredResultV2> {
   const id = event.pathParameters?.id ? decodeURIComponent(event.pathParameters.id) : '';
   const q = event.queryStringParameters ?? {};
   await db.ensureSeeded(uid); // 初回だけ既定のカテゴリーとルールを作る (2 回目以降は読み取り 1 回)
 
   switch (event.routeKey) {
+    // AI 分析 (集計値だけを Bedrock の Claude に送る。1 人 1 日 10 回まで)
+    case 'POST /ai/analyze': {
+      const b = parseBody(event);
+      const summary = typeof b.summary === 'string' ? b.summary.trim() : '';
+      const question = typeof b.question === 'string' ? b.question.trim() : '';
+      if (!summary) throw new HttpError(400, '集計がありません');
+      if (summary.length > SUMMARY_MAX) throw new HttpError(400, '集計が長すぎます。期間を短くしてください');
+      if (question.length > QUESTION_MAX) throw new HttpError(400, `聞きたいことは ${QUESTION_MAX} 文字までにしてください`);
+      try {
+        await useQuota(uid, AI_DAILY_LIMIT);
+      } catch (e) {
+        if (e instanceof AiLimitError) throw new HttpError(429, e.message);
+        throw e;
+      }
+      const input: AnalyzeInput = { summary, question };
+      return json(202, await startJob('analyze', uid, input));
+    }
+    case 'GET /ai/jobs/{id}': {
+      const job = await jobView(id, uid);
+      if (!job) throw new HttpError(404, 'AI の依頼が見つかりません');
+      return json(200, job);
+    }
     // カテゴリー
     case 'GET /categories':
       return json(200, await db.listCategories(uid));

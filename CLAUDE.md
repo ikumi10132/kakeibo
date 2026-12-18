@@ -86,6 +86,7 @@ Constraints for each level:
 - 旅行の割り勘は mappy。明細の「旅行費用にする」で mappy の API (`/me/...`、W-SSO のトークン) を呼ぶ。mappy は明細に `trip` の印を付け (`ownAmount` = 0、一覧には出さず「旅行費用にした明細」にまとめる)、旅行の費用は mappy の「家計簿に反映」で最終日に `source: 'mappy'` の明細 1 件で入れる。どちらも金額・日付・収支は家計簿側で変えない (handler の PUT)
 - スキップ払いは明細の `skip: { purchaseDate, month }`。`date` は移した先の日付。API の本文では `date` = 買った日・`skip: { month }` で送る (画面は `txInput()` を使う。移した後の日付が来たら handler の `resolveSkip` が買った日に読み替える)。日付が変わると明細の id が変わるので、分割払い・waripo・mappy とつながった明細はスキップ払いにできない
 - iPhone のショートカットからは `/shortcut/*` に、画面で発行したトークン (`kb_...`、ハッシュのみ保存) で送る。Cognito は通さない
-- AI 分析はアプリに組み込まない。将来は「集計値だけ」を書き出してユーザーが Claude に貼る方式 (店名・メモは含めない)
+- AI 分析 (設定 > AI 分析): 「集計値だけ」の文章 (店名・メモ・日ごとの明細は含めない、web/src/components/Export.tsx の buildSummary) を Amazon Bedrock (bedrock-mantle) の Claude Sonnet 5.5 に送る。コピーして自分で Claude に貼ることもできる。
+  api/src/ai.ts・ai-jobs.ts・ai-worker.ts は eventor / mytask と同じファイル (アプリごとの中身は ai-tasks.ts)。API Gateway は 30 秒で切れるので、API は依頼 (PK = AIJOB) を保存してワーカー Lambda を非同期で起動し、画面が数秒ごとに取りに来る。1 人 1 日 10 回 (PK = AIUSE)。どちらも ttl で自動で消える
 - 費用はできるだけ 0 円に近づける (常時稼働のサービス・NAT・固定 IP は使わない)
 - 変更したら `npm run typecheck` と `npm test` を通す

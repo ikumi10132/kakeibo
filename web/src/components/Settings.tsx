@@ -24,7 +24,7 @@ export function Settings({ month, ...props }: Shared & { month: string }) {
           ['rules', '振り分け'],
           ['shortcut', '自動記録'],
           ['notify', '通知'],
-          ['export', 'AI 書き出し'],
+          ['export', 'AI 分析'],
         ] as const).map(([id, label]) => (
           <button key={id} role="tab" aria-selected={section === id} className={section === id ? 'active' : ''} onClick={() => setSection(id)}>
             {label}
