@@ -220,6 +220,7 @@ export class KakeiboStack extends cdk.Stack {
       ['/categories/{id}', [PUT, DELETE]],
       ['/transactions', [GET, POST]],
       ['/transactions/{id}', [PUT, DELETE]],
+      ['/transactions/{id}/installment', [POST]],
       ['/rules', [GET, POST]],
       ['/rules/{id}', [DELETE]],
       ['/tokens', [GET, POST]],

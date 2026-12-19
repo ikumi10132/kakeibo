@@ -58,3 +58,7 @@ export const mappyEnabled = () => !!getConfig().mappyApiUrl;
 export const canBeSkipped = (tx: Transaction) =>
   tx.type === 'expense' && !tx.installment && !tx.split && !tx.trip && tx.source !== 'mappy' && tx.source !== 'waripo';
 
+/** あとから分割払いにできる記録済みの明細か (割り勘・立て替え・旅行費用・スキップ払い・ほかのアプリが入れた明細はできない) */
+export const canBeInstallment = (tx: Transaction) =>
+  tx.type === 'expense' && !tx.installment && !tx.split && !tx.advance && !tx.trip && !tx.skip && tx.source !== 'mappy' && tx.source !== 'waripo';
+

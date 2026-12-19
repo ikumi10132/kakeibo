@@ -583,3 +583,35 @@ test('AI 分析: 集計だけを送り、結果は本人だけが見られる。
   assert.equal(over.status, 429);
   assert.match(over.body.message, /1 日 10 回/);
 });
+
+test('記録済みの明細 (利用通知メール) を、あとから分割払いにする。同じメールがもう一度届いても二重に記録しない', async () => {
+  const token = await issueToken();
+  const text = '【ご利用日時(日本時間)】 2026/12/10 18:00\n【ご利用金額】 90,000円\n【ご利用先】 ビックカメラ';
+  const first = await call<ShortcutResult>('POST /shortcut/mail', { token, user: null, body: { text } });
+  const tx = (await call<Transaction[]>('GET /transactions', { query: { month: '2026-12' } })).body.find((t) => t.id === first.body.id)!;
+
+  // 画面と同じ中身 (カテゴリーも一緒に決める) + 回数
+  const r = await call<Transaction>('POST /transactions/{id}/installment', {
+    path: { id: tx.id },
+    body: { ...tx, categoryId: 'daily', installment: { count: 3, start: 'next' } },
+  });
+  assert.equal(r.status, 201);
+  assert.deepEqual([r.body.date, r.body.amount, r.body.source, r.body.installment?.index, r.body.categoryId], ['2027-01-10', 30_000, 'mail', 1, 'daily']);
+  assert.equal((await call<Transaction[]>('GET /transactions', { query: { month: '2026-12' } })).body.length, 0); // 元の明細は消える
+  assert.equal((await call<Transaction[]>('GET /transactions', { query: { month: '2027-03' } })).body[0]!.installment?.index, 3);
+  const plans = (await call<{ plans: { total: number; count: number; purchaseDate: string }[] }>('GET /installments')).body.plans;
+  assert.deepEqual([plans[0]!.total, plans[0]!.count, plans[0]!.purchaseDate], [90_000, 3, '2026-12-10']);
+
+  // 同じメールがもう一度届いても、記録済み
+  const again = await call<ShortcutResult>('POST /shortcut/mail', { token, user: null, body: { text } });
+  assert.equal(again.status, 200);
+  assert.match(again.body.message, /記録済み.*3 回払い/);
+  assert.equal((await call<Transaction[]>('GET /transactions', { query: { month: '2026-12' } })).body.length, 0);
+
+  // 分割払いの回・立て替え・回数なしは 400
+  assert.equal((await call('POST /transactions/{id}/installment', { path: { id: r.body.id }, body: { ...r.body, installment: { count: 2 } } })).status, 400);
+  const m = await call<Transaction>('POST /transactions', { body: { type: 'expense', amount: 1000, date: '2026-12-01', categoryId: 'food', payment: 'card', merchant: 'x', memo: '' } });
+  assert.equal((await call('POST /transactions/{id}/installment', { path: { id: m.body.id }, body: { ...m.body, advance: true, installment: { count: 2 } } })).status, 400);
+  assert.equal((await call('POST /transactions/{id}/installment', { path: { id: m.body.id }, body: { ...m.body } })).status, 400);
+  assert.equal((await call('POST /transactions/{id}/installment', { path: { id: 'nope_x' }, body: { ...m.body, installment: { count: 2 } } })).status, 404);
+});

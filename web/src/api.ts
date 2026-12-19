@@ -51,6 +51,9 @@ export const api = {
   openAdvances: () => call<Transaction[]>('/transactions?advance=open'),
   /** installment を付けると分割払い (回数分の明細を作り、1 回目を返す) */
   createTransaction: (t: TransactionInput & { installment?: { count: number; start: 'this' | 'next' } }) => send<Transaction>('POST', '/transactions', t),
+  /** 記録済みの明細をあとから分割払いにする (元の明細は消え、回数分の明細になる。1 回目を返す) */
+  convertToInstallment: (id: string, t: TransactionInput & { installment: { count: number; start: 'this' | 'next' } }) =>
+    send<Transaction>('POST', `/transactions/${enc(id)}/installment`, t),
   updateTransaction: (id: string, t: TransactionInput) => send<Transaction>('PUT', `/transactions/${enc(id)}`, t),
   deleteTransaction: (id: string) => send<{ ok: true }>('DELETE', `/transactions/${enc(id)}`),
 

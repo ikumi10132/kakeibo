@@ -296,6 +296,32 @@ async function appRoute(event: APIGatewayProxyEventV2WithJWTAuthorizer, uid: str
       }
       return json(200, saved);
     }
+    // 記録済みの明細を、あとから分割払いにする (利用通知メールで一括の明細が入ったあとなど)。
+    // 本文は編集画面と同じ中身 + installment ({ count, start })。date は買った日、amount は合計。
+    // 1 回目の日付が変わることがあり、日付が変わると明細の id も変わるので、元の明細を消して回数分を作り直す
+    case 'POST /transactions/{id}/installment': {
+      const old = await db.getTransaction(uid, id);
+      if (!old) throw new HttpError(404, '明細がありません');
+      if (old.installment) throw new HttpError(400, 'この明細はすでに分割払いです');
+      if (old.split || old.trip || old.source === 'mappy' || old.source === 'waripo') {
+        throw new HttpError(400, '割り勘・旅行費用にした明細や、ほかのアプリが入れた明細は、分割払いにできません');
+      }
+      if (old.skip) throw new HttpError(400, 'スキップ払いをやめてから分割払いにしてください');
+      const b = parseBody(event);
+      const tx = validateTx(b, await db.listCategories(uid));
+      const inst = parseInstallment(b.installment, tx);
+      if (!inst) throw new HttpError(400, '分割の回数を 2 回以上で指定してください');
+      const { txs } = await db.createInstallment(
+        uid,
+        { merchant: tx.merchant, categoryId: tx.categoryId, total: tx.amount, count: inst.count, start: inst.start, purchaseDate: tx.date },
+        installmentDates(tx.date, inst.count, inst.start).map((date, i) => ({ date, amount: installmentAmounts(tx.amount, inst.count)[i]! })),
+        // 記録元 (利用通知メール・ショートカットなど) は引き継ぐ。カテゴリーを決めて保存したので確認済み
+        { ...tx, source: old.source, confirmed: true, advance: false, received: null },
+      );
+      await db.deleteTransaction(uid, old.id);
+      if (tx.categoryId && tx.categoryId !== old.categoryId) await learnRule(uid, tx.merchant, tx.categoryId);
+      return json(201, txs[0]);
+    }
     case 'DELETE /transactions/{id}': {
       const old = await db.getTransaction(uid, id);
       if (old?.installment) throw new HttpError(400, '分割払いの回は 1 回分だけ削除できません。分割払いの画面から、分割払いごと削除してください');
@@ -596,6 +622,23 @@ async function shortcutRoute(event: APIGatewayProxyEventV2): Promise<APIGatewayP
       // スキップ払いにした明細は後ろの月に移っているので、その先の月も探す
       for (let i = 1; !same && i <= SKIP_MAX_MONTHS; i++) {
         same = (await db.listTransactions(uid, shiftMonth(mail.date.slice(0, 7), i))).find((t) => !!t.skip && isSame(t));
+      }
+      // あとから分割払いにした明細は、金額も日付も元のメールと違うので、分割払いの記録 (買った日・合計・店名) と比べる
+      if (!same) {
+        const plan = (await db.listInstallments(uid)).find(
+          (p) => p.purchaseDate === mail.date && p.total === mail.amount && p.merchant === mail.merchant,
+        );
+        if (plan) {
+          const result: ShortcutResult = {
+            id: plan.schedule[0]?.txId ?? plan.id,
+            amount: plan.total,
+            merchant: plan.merchant,
+            category: categoryLabel(plan.categoryId, await db.listCategories(uid)),
+            confirmed: true,
+            message: `${yen(plan.total)} (${plan.merchant}) は記録済みです (${plan.count} 回払い)`,
+          };
+          return json(200, result);
+        }
       }
       if (same) {
         const result: ShortcutResult = {

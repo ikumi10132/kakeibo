@@ -5,7 +5,7 @@ import type { Shared } from '../App';
 import { installmentAmounts, installmentDates, skipDate } from '../../../api/src/logic';
 import { dateLabel, monthLabel, shiftMonth, todayJst, yen } from '../util';
 import { getConfig, WARIPO_URL } from '../config';
-import { callMappy, canBeSkipped, canBeTrip, splitOnWaripo, type MyTrip } from '../links';
+import { callMappy, canBeInstallment, canBeSkipped, canBeTrip, splitOnWaripo, type MyTrip } from '../links';
 import { CategoryPicker } from './CategoryPicker';
 import { sourceLabel } from './TxRow';
 
@@ -46,9 +46,11 @@ export function TxForm({ tx, categories, onClose, onSaved, handleError, changed,
   const receivedNum = received === '' ? null : Number(received.replace(/[^\d]/g, '')) || 0;
   const otherShare = splitHalf ? Math.floor(amountNum / 2) : Number(splitShare.replace(/[^\d]/g, '')) || 0;
   const willSplit = !tx && type === 'expense' && !advance && !inst && !skipOn && split;
-  const willInstall = !tx && type === 'expense' && !advance && !split && !skipOn && inst;
+  // 分割払い: 新しく記録するとき、または記録済みの支出 (利用通知メールで入った一括の明細など) をあとから分割にするとき
+  const instAllowed = !tx || canBeInstallment(tx);
+  const willInstall = instAllowed && type === 'expense' && !advance && !split && !skipOn && inst;
   // スキップ払い: 買った月の翌月〜12 か月先から、支払う月を選ぶ
-  const canSkip = type === 'expense' && (tx ? canBeSkipped(tx) : !inst && !split);
+  const canSkip = type === 'expense' && (tx ? canBeSkipped(tx) && !inst : !inst && !split);
   const skipMonths = Array.from({ length: SKIP_MAX_MONTHS }, (_, i) => shiftMonth(date.slice(0, 7), i + 1));
   const effSkipMonth = skipMonths.includes(skipMonth) ? skipMonth : skipMonths[0]!;
   const willSkip = canSkip && skipOn;
@@ -96,6 +98,12 @@ export function TxForm({ tx, categories, onClose, onSaved, handleError, changed,
         // スキップ払い: 支払う月 (やめるときは null)。分割払いの回など、スキップ払いにできない明細では送らない
         ...(canSkip && { skip: willSkip ? { month: effSkipMonth } : null }),
       };
+      if (tx && willInstall) {
+        // あとから分割払い: 元の明細は消え、回数分の明細になる
+        await api.convertToInstallment(tx.id, { ...input, installment: { count: instCount, start: instStart } });
+        onSaved(`${yen(n)} を ${instCount} 回払いにしました (毎月 ${yen(instAmounts[1] ?? 0)})`);
+        return;
+      }
       if (tx) await api.updateTransaction(tx.id, input);
       else if (willInstall) {
         await api.createTransaction({ ...input, installment: { count: instCount, start: instStart } });
@@ -224,12 +232,12 @@ export function TxForm({ tx, categories, onClose, onSaved, handleError, changed,
           </div>
         )}
 
-        {!tx && type === 'expense' && !advance && !split && !skipOn && (
+        {instAllowed && type === 'expense' && !advance && !split && !skipOn && (
           <div className="advance-box">
             <label className="switch-row">
               <span>
                 <strong>分割払い</strong>
-                <span className="muted small"> 毎月の分を、回数分まとめて記録します</span>
+                <span className="muted small">{tx ? ' この明細を 1 回目にして、2 回目以降の明細を毎月に作ります' : ' 毎月の分を、回数分まとめて記録します'}</span>
               </span>
               <input
                 type="checkbox"
@@ -277,7 +285,7 @@ export function TxForm({ tx, categories, onClose, onSaved, handleError, changed,
           </div>
         )}
 
-        {tx && (tx.trip || (getConfig().mappyApiUrl && canBeTrip(tx) && type === 'expense' && !advance)) && (
+        {tx && (tx.trip || (getConfig().mappyApiUrl && canBeTrip(tx) && type === 'expense' && !advance && !inst)) && (
           <TripBox tx={tx} changed={changed} toast={toast} handleError={handleError} onClose={onClose} />
         )}
         {tx?.source === 'mappy' && (
@@ -287,7 +295,7 @@ export function TxForm({ tx, categories, onClose, onSaved, handleError, changed,
           </div>
         )}
 
-        {tx && type === 'expense' && !tx.advance && !tx.installment && !fromMappy && <WaripoBox tx={tx} changed={changed} toast={toast} handleError={handleError} onClose={onClose} />}
+        {tx && type === 'expense' && !tx.advance && !tx.installment && !fromMappy && !inst && <WaripoBox tx={tx} changed={changed} toast={toast} handleError={handleError} onClose={onClose} />}
 
         {!tx && type === 'expense' && !advance && !inst && !skipOn && (
           <div className="advance-box">
