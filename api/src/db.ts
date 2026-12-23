@@ -217,6 +217,28 @@ export async function deleteInstallment(uid: string, id: string): Promise<void> 
   await doc.send(new DeleteCommand({ TableName: TABLE, Key: { PK: userPk(uid), SK: instSk(id) } }));
 }
 
+/**
+ * AI が判定したカテゴリーを明細に入れて確認済みにする。
+ * 判定を待っている間に手で直されていたら (確認済み・カテゴリーあり) 上書きしない。入れたら true
+ */
+export async function applyAiCategory(uid: string, id: string, categoryId: string): Promise<boolean> {
+  try {
+    await doc.send(
+      new UpdateCommand({
+        TableName: TABLE,
+        Key: { PK: userPk(uid), SK: txSk(id) },
+        UpdateExpression: 'SET categoryId = :cat, confirmed = :yes',
+        ConditionExpression: 'attribute_exists(PK) AND confirmed = :no AND (attribute_not_exists(categoryId) OR categoryId = :null)',
+        ExpressionAttributeValues: { ':cat': categoryId, ':yes': true, ':no': false, ':null': null },
+      }),
+    );
+    return true;
+  } catch (e) {
+    if (e instanceof ConditionalCheckFailedException) return false;
+    throw e;
+  }
+}
+
 /** 明細の一部だけを書き換える (分割払いのほかの回に、カテゴリーや店名を合わせるとき) */
 export async function patchTransaction(uid: string, id: string, patch: Partial<Pick<Transaction, 'categoryId' | 'merchant' | 'amount' | 'confirmed' | 'installment'>>): Promise<void> {
   const tx = await getTransaction(uid, id);

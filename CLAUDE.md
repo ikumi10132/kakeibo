@@ -88,5 +88,6 @@ Constraints for each level:
 - iPhone のショートカットからは `/shortcut/*` に、画面で発行したトークン (`kb_...`、ハッシュのみ保存) で送る。Cognito は通さない
 - AI 分析 (設定 > AI 分析): 「集計値だけ」の文章 (店名・メモ・日ごとの明細は含めない、web/src/components/Export.tsx の buildSummary) を Amazon Bedrock (bedrock-mantle) の Claude Sonnet 5.5 に送る。コピーして自分で Claude に貼ることもできる。
   モデル ID はルーティング付き (global. → au. → なし の順に試す。cdk の -c aiRouting=au で au. を先に。Sydney ではリージョン内だけでは Sonnet 5.5 を動かせない)。api/src/ai.ts・ai-jobs.ts・ai-worker.ts は eventor / mytask と同じファイル (アプリごとの中身は ai-tasks.ts)。API Gateway は 30 秒で切れるので、API は依頼 (PK = AIJOB) を保存してワーカー Lambda を非同期で起動し、画面が数秒ごとに取りに来る。1 人 1 日 10 回 (PK = AIUSE)。どちらも ttl で自動で消える
+- AI カテゴリー判定: ショートカット・メール記録 (handler の record) で指定カテゴリーも店名ルールも当たらなかった明細だけ、非同期ワーカー (kind = categorize) が Claude Haiku 5.5 (ai.ts の FAST_MODEL、構造化出力) に店名と金額を送って判定する。自信度 0.8 以上だけ確認済みにし、下回れば未確認のまま。AI 判定は learnRule で覚えない。手で直されていたら上書きしない (db.applyAiCategory の条件付き更新)。1 人 1 日 100 回まで (AI 分析の回数とは別)。`-c aiCategorize=false` で止められる
 - 費用はできるだけ 0 円に近づける (常時稼働のサービス・NAT・固定 IP は使わない)
 - 変更したら `npm run typecheck` と `npm test` を通す

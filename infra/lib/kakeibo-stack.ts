@@ -158,7 +158,7 @@ export class KakeiboStack extends cdk.Stack {
       }),
     );
 
-    // ---------- AI 分析 (Amazon Bedrock の Claude) ----------
+    // ---------- AI 分析・AI カテゴリー判定 (Amazon Bedrock の Claude) ----------
     // AI の答えは 30 秒を超えることがあり、API Gateway (30 秒で切れる) では待てない。
     // API は依頼を保存してワーカーを非同期で起動し、画面が数秒ごとに結果を取りに来る
     const aiWorker = new nodejs.NodejsFunction(this, 'AiWorker', {
@@ -175,6 +175,8 @@ export class KakeiboStack extends cdk.Stack {
         AI_ROUTING: this.node.tryGetContext('aiRouting') === 'au' ? 'au' : 'global',
         // -c aiModel=<モデル ID> を付けると、そのモデル ID だけを使う
         ...(this.node.tryGetContext('aiModel') ? { AI_MODEL: String(this.node.tryGetContext('aiModel')) } : {}),
+        // カテゴリー判定 (Claude Haiku) 用。-c aiFastModel=<モデル ID> で差し替えられる
+        ...(this.node.tryGetContext('aiFastModel') ? { AI_FAST_MODEL: String(this.node.tryGetContext('aiFastModel')) } : {}),
         NODE_OPTIONS: '--enable-source-maps',
       },
       // 失敗しても自動でやり直さない (同じ依頼で 2 回お金がかからないように)
@@ -193,6 +195,9 @@ export class KakeiboStack extends cdk.Stack {
     );
     aiWorker.grantInvoke(fn);
     fn.addEnvironment('AI_WORKER', aiWorker.functionName);
+    // 店名ルールに当たらなかった明細の AI カテゴリー判定。-c aiCategorize=false で止められる
+    // (判定そのものはワーカーが行うので、API の Lambda に Bedrock の権限は付けない)
+    if (['false', false].includes(this.node.tryGetContext('aiCategorize'))) fn.addEnvironment('AI_CATEGORIZE', 'off');
 
     const authorizer = new HttpJwtAuthorizer(
       'CognitoAuthorizer',
