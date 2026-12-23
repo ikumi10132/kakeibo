@@ -13,7 +13,7 @@ export async function runJob(jobId: string, askFn: AskFn): Promise<void> {
   const task = AI_TASKS[job.kind];
   try {
     if (!task) throw new AiError('この AI の機能はありません');
-    const result = await task(job.input, askFn);
+    const result = await task(job.input, askFn, job.owner);
     await finishJob(job.id, { status: 'done', result });
   } catch (e) {
     console.error(e);

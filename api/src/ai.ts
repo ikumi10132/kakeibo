@@ -4,17 +4,23 @@
 //   Sydney (ap-southeast-2) では Sonnet 5.5 をリージョン内だけでは動かせないので、推論の振り分け (ルーティング) を付ける:
 //   global. = 世界中の空いているリージョンで動かす (割増なし) / au. = オーストラリア内だけで動かす (約 1 割高)
 //   AI_ROUTING (cdk の aiRouting) で先に試す方を決め、使えないモデル ID だったら次を試す。うまくいった ID は覚えておく
-// - AI_MODEL にモデル ID を丸ごと書くと、それだけを使う
+// - AI_MODEL にモデル ID を丸ごと書くと、それだけを使う (速いモデルは AI_FAST_MODEL)
 import { AnthropicBedrockMantle } from '@anthropic-ai/bedrock-sdk';
 import type Anthropic from '@anthropic-ai/sdk';
 
 const MAIN_MODEL = 'anthropic.claude-sonnet-5-5';
 /** MAIN_MODEL が答えを断ったときに 1 回だけ試すモデル */
 const FALLBACK_MODEL = 'anthropic.claude-sonnet-5';
+/** 分類のような単純な仕事用の、速くて安いモデル (AskInput.model に渡す) */
+export const FAST_MODEL = 'anthropic.claude-haiku-5-5';
 
 /** 試すモデル ID の順番 (ルーティングの付け方の違い) */
-export function modelCandidates(base: string, env: { AI_MODEL?: string; AI_ROUTING?: string } = process.env): string[] {
+export function modelCandidates(
+  base: string,
+  env: { AI_MODEL?: string; AI_FAST_MODEL?: string; AI_ROUTING?: string } = process.env,
+): string[] {
   if (env.AI_MODEL && base === MAIN_MODEL) return [env.AI_MODEL];
+  if (env.AI_FAST_MODEL && base === FAST_MODEL) return [env.AI_FAST_MODEL];
   const first = env.AI_ROUTING === 'au' ? 'au' : 'global';
   const second = first === 'au' ? 'global' : 'au';
   return [`${first}.${base}`, `${second}.${base}`, base];
@@ -41,6 +47,8 @@ export interface AskInput {
   /** 決まった形の JSON で答えてほしいとき (構造化出力) */
   schema?: Record<string, unknown>;
   maxTokens: number;
+  /** 使うモデル (ルーティングなしの ID)。省略時は MAIN_MODEL。分類などは FAST_MODEL */
+  model?: string;
 }
 
 export interface AskResult {
@@ -96,13 +104,15 @@ async function call(base: string, input: AskInput, first: boolean, run = callOnc
 export const _test = { call, working };
 
 export const ask: AskFn = async (input) => {
-  let { model, msg } = await call(MAIN_MODEL, input, true);
-  if (msg.stop_reason === 'refusal') {
+  const base = input.model ?? MAIN_MODEL;
+  let { model, msg } = await call(base, input, base === MAIN_MODEL);
+  if (msg.stop_reason === 'refusal' && base === MAIN_MODEL) {
     // 安全のための判定で断られたら、ひとつ前のモデルで 1 回だけやり直す
     console.warn('AI refusal', { model, category: msg.stop_details?.category ?? null });
     ({ model, msg } = await call(FALLBACK_MODEL, input, false));
     if (msg.stop_reason === 'refusal') throw new AiError('AI がこの内容には答えられませんでした。書き方を変えてお試しください');
   }
+  if (msg.stop_reason === 'refusal') throw new AiError('AI がこの内容には答えられませんでした');
   if (msg.stop_reason === 'max_tokens') throw new AiError('AI の答えが長くなりすぎました。短めの内容でお試しください');
   const text = msg.content
     .filter((b): b is Anthropic.TextBlock => b.type === 'text')

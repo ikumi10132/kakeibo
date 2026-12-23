@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type Anthropic from '@anthropic-ai/sdk';
-import { _test, modelCandidates } from '../src/ai.js';
+import { _test, FAST_MODEL, modelCandidates } from '../src/ai.js';
 
 const input = { system: 's', prompt: 'p', maxTokens: 10 };
 const ok = { stop_reason: 'end_turn', content: [{ type: 'text', text: 'ok' }], usage: { input_tokens: 1, output_tokens: 1 } } as unknown as Anthropic.Message;
@@ -20,6 +20,13 @@ test('モデル ID: global → au → ルーティングなし の順。aiRoutin
     'anthropic.claude-sonnet-5',
   ]);
   assert.deepEqual(modelCandidates('anthropic.claude-sonnet-5-5', { AI_MODEL: 'x.model' }), ['x.model']);
+  // 速いモデル (Haiku) も同じ振り分け。AI_MODEL は速いモデルには効かず、AI_FAST_MODEL で差し替えられる
+  assert.deepEqual(modelCandidates(FAST_MODEL, { AI_MODEL: 'x.model' }), [
+    'global.anthropic.claude-haiku-5-5',
+    'au.anthropic.claude-haiku-5-5',
+    'anthropic.claude-haiku-5-5',
+  ]);
+  assert.deepEqual(modelCandidates(FAST_MODEL, { AI_FAST_MODEL: 'y.model' }), ['y.model']);
 });
 
 test('使えないモデル ID (400/404) なら次を試し、うまくいった ID を覚える。ほかのエラーはそのまま', async () => {

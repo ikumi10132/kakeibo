@@ -52,6 +52,15 @@ const key = (k: { PK: unknown; SK: unknown }) => `${k.PK}|${k.SK}`;
         store.set(key(i.Key), next);
         return {};
       }
+      if (typeof i.Key.SK === 'string' && i.Key.SK.startsWith('TX#')) {
+        // AI カテゴリー判定の条件付き更新 (未確認・未分類のときだけ入る)
+        if (!it || it.confirmed !== false || (it.categoryId !== null && it.categoryId !== undefined)) {
+          const { ConditionalCheckFailedException } = await import('@aws-sdk/client-dynamodb');
+          throw new ConditionalCheckFailedException({ message: 'condition', $metadata: {} });
+        }
+        store.set(key(i.Key), { ...it, categoryId: v[':cat'], confirmed: true });
+        return {};
+      }
       if (it) it.lastUsedAt = v[':t'];
       return {};
     }
@@ -161,6 +170,8 @@ test('Apple Pay のショートカット: ルールに当たれば確定、当�
   });
   assert.equal(miss.body.category, '未分類');
   assert.equal(miss.body.confirmed, false);
+  assert.equal(miss.body.aiPending, true); // ルールに当たらないので AI 判定を依頼する
+  assert.equal(invoked.length, 1); // ルールに当たった 1 件目では依頼していない
 
   const inbox = await call<Transaction[]>('GET /transactions', { query: { unconfirmed: '1' } });
   assert.deepEqual(inbox.body.map((t) => t.merchant), ['町の定食屋']);
@@ -411,7 +422,7 @@ test('通知: 端末を登録すると、メールから記録したときに通
   await call('POST /shortcut/mail', { token, user: null, body: { text: mail('2,060', '町の定食屋') } });
   assert.equal(sent.length, 1);
   assert.equal(sent[0]!.payload.title, 'MyKakeibo! に記録しました');
-  assert.match(sent[0]!.payload.body, /¥2,060 町の定食屋・カテゴリーを確認してください/);
+  assert.match(sent[0]!.payload.body, /¥2,060 町の定食屋・カテゴリーは AI が判定中です/);
   assert.equal(sent[0]!.payload.url, '/?tab=inbox');
   // 記録済みのメールが再送されても、通知しない
   await call('POST /shortcut/mail', { token, user: null, body: { text: mail('2,060', '町の定食屋') } });
@@ -582,6 +593,46 @@ test('AI 分析: 集計だけを送り、結果は本人だけが見られる。
   const over = await call<{ message: string }>('POST /ai/analyze', { body: { summary: 'x' } });
   assert.equal(over.status, 429);
   assert.match(over.body.message, /1 日 10 回/);
+});
+
+test('AI カテゴリー判定: 自信があれば確定し、なければ未確認のまま。ルールは覚えない', async () => {
+  const token = await issueToken();
+  const ask = (categoryId: string | null, confidence: number) => async (input: { prompt: string; model?: string }) => {
+    assert.match(input.prompt, /町の定食屋/);
+    assert.match(input.prompt, /food-eatout: 食費 > 外食/);
+    assert.equal(input.model, 'anthropic.claude-haiku-5-5');
+    return { text: JSON.stringify({ categoryId, confidence }), model: 'test', inputTokens: 1, outputTokens: 1 };
+  };
+
+  // 自信あり → カテゴリーが入って確認済みになる。ただし店名ルールは作られない
+  const r = await call<ShortcutResult>('POST /shortcut/transactions', { token, user: null, body: { amount: 880, merchant: '町の定食屋' } });
+  assert.equal(r.body.aiPending, true);
+  await runJob(invoked[0]!, ask('food-eatout', 0.92));
+  const month = (await call<Transaction[]>('GET /transactions', { query: { month: r.body.id.slice(0, 7) } })).body;
+  const tx = month.find((t) => t.id === r.body.id)!;
+  assert.equal(tx.categoryId, 'food-eatout');
+  assert.equal(tx.confirmed, true);
+  assert.ok(!(await call<Rule[]>('GET /rules')).body.some((x) => x.keyword === '町の定食屋'));
+
+  // 自信なし → 未分類・未確認のまま
+  const r2 = await call<ShortcutResult>('POST /shortcut/transactions', { token, user: null, body: { amount: 500, merchant: '町の定食屋' } });
+  await runJob(invoked[1]!, ask('food-eatout', 0.4));
+  const inbox = await call<Transaction[]>('GET /transactions', { query: { unconfirmed: '1' } });
+  assert.deepEqual(inbox.body.map((t) => t.id), [r2.body.id]);
+  assert.equal(inbox.body[0]!.categoryId, null);
+
+  // 判定を待つ間に手で直されていたら、AI の判定で上書きしない
+  const r3 = await call<ShortcutResult>('POST /shortcut/transactions', { token, user: null, body: { amount: 600, merchant: '町の定食屋' } });
+  const before = (await call<Transaction[]>('GET /transactions', { query: { unconfirmed: '1' } })).body.find((t) => t.id === r3.body.id)!;
+  await call('PUT /transactions/{id}', { path: { id: r3.body.id }, body: { ...before, categoryId: 'daily' } });
+  let asked = false;
+  await runJob(invoked[2]!, async () => {
+    asked = true;
+    return { text: JSON.stringify({ categoryId: 'food-eatout', confidence: 0.99 }), model: 'test', inputTokens: 1, outputTokens: 1 };
+  });
+  assert.equal(asked, false); // 確認済みなら AI 自体を呼ばない
+  const after = (await call<Transaction[]>('GET /transactions', { query: { month: r3.body.id.slice(0, 7) } })).body.find((t) => t.id === r3.body.id)!;
+  assert.equal(after.categoryId, 'daily');
 });
 
 test('記録済みの明細 (利用通知メール) を、あとから分割払いにする。同じメールがもう一度届いても二重に記録しない', async () => {

@@ -459,7 +459,15 @@ interface RecordInput {
   advance: boolean;
 }
 
-/** ショートカット・メールからの記録。カテゴリーは 1) 指定 2) 店名のルール 3) 未分類のまま未確認 の順で決める */
+/** AI カテゴリー判定は 1 人 1 日この回数まで (Haiku で 1 回 1 円未満だが、暴走したときの上限) */
+const AI_CATEGORIZE_DAILY_LIMIT = 100;
+
+/**
+ * ショートカット・メールからの記録。カテゴリーは 1) 指定 2) 店名のルール の順で決め、
+ * どちらもなければ未分類・未確認で記録して、AI (Bedrock の Claude Haiku) に判定を頼む。
+ * 判定は非同期ワーカーが後から行うので、ショートカットの応答は待たせない。
+ * 自信がある判定だけ確認済みになり、自信がなければ未確認のまま残る (ai-tasks.ts の categorize)
+ */
 async function record(uid: string, r: RecordInput): Promise<ShortcutResult> {
   const categories = await db.listCategories(uid);
   let categoryId: string | null = null;
@@ -491,6 +499,19 @@ async function record(uid: string, r: RecordInput): Promise<ShortcutResult> {
     advance: r.advance,
     received: null,
   });
+  // ルールに当たらなかった明細だけ AI に判定を頼む (店名がないものは判定できないので頼まない)。
+  // 依頼に失敗しても記録自体は成功として返す (未確認のまま残るだけ)
+  let aiPending = false;
+  if (!categoryId && r.merchant && process.env.AI_CATEGORIZE !== 'off') {
+    try {
+      // AI 分析の回数とは別に数える
+      await useQuota(`${uid}#categorize`, AI_CATEGORIZE_DAILY_LIMIT);
+      await startJob('categorize', uid, { txId: tx.id });
+      aiPending = true;
+    } catch (e) {
+      if (!(e instanceof AiLimitError)) console.warn('AI categorize: 依頼できなかった', e);
+    }
+  }
   const label = categoryLabel(categoryId, categories);
   const shop = r.merchant ? ` (${r.merchant})` : '';
   return {
@@ -499,9 +520,12 @@ async function record(uid: string, r: RecordInput): Promise<ShortcutResult> {
     merchant: r.merchant,
     category: label,
     confirmed,
+    aiPending,
     message: confirmed
       ? `${yen(r.amount)}${shop} を「${label}」で記録しました`
-      : `${yen(r.amount)}${shop} を記録しました。カテゴリーを確認してください`,
+      : aiPending
+        ? `${yen(r.amount)}${shop} を記録しました。カテゴリーは AI が判定中です`
+        : `${yen(r.amount)}${shop} を記録しました。カテゴリーを確認してください`,
   };
 }
 
@@ -665,7 +689,7 @@ async function shortcutRoute(event: APIGatewayProxyEventV2): Promise<APIGatewayP
       // iPhone に通知 (設定でオフにしていれば送らない)。未確認なら、押すと「未確認」の画面を開く
       await push.notify(uid, 'mail', {
         title: 'MyKakeibo! に記録しました',
-        body: `${yen(recorded.amount)} ${recorded.merchant || '(店名なし)'}${recorded.confirmed ? `・${recorded.category}` : '・カテゴリーを確認してください'}`,
+        body: `${yen(recorded.amount)} ${recorded.merchant || '(店名なし)'}${recorded.confirmed ? `・${recorded.category}` : recorded.aiPending ? '・カテゴリーは AI が判定中です' : '・カテゴリーを確認してください'}`,
         url: recorded.confirmed ? '/' : '/?tab=inbox',
         tag: recorded.id,
       });

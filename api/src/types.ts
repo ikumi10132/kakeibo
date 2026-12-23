@@ -127,6 +127,8 @@ export interface ShortcutResult {
   merchant: string;
   category: string;
   confirmed: boolean;
+  /** カテゴリーを AI が判定中か (未確認のまま記録し、後から判定が入ることがある) */
+  aiPending?: boolean;
   /** iPhone の通知にそのまま出せる文 */
   message: string;
 }
